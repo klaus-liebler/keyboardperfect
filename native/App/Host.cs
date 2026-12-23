@@ -152,6 +152,11 @@ public sealed class Host : IDisposable
         Send(new { t = "audio", info = o.Info, config, dropouts = o.Dropouts, devices = AudioOutput.Devices(), asio = AudioOutput.AsioDrivers() });
     }
 
+    static void Note(string line)
+    {
+        try { File.AppendAllText(Path.Combine(Win.Data, "messungen.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}"); } catch (IOException) { }
+    }
+
     /// <summary>Beide Ausgabearten nacheinander mit Tastenanschlägen durchmessen</summary>
     void MeasureKeys()
     {
@@ -168,10 +173,20 @@ public sealed class Host : IDisposable
                 var test = new LatencyProbe.KeyTest(tests[i], Tell);
                 Tell(0);
                 keyTest = test;
-                var result = test.Run();
+                LatencyProbe.KeyResult? result;
+                try { result = test.Run(); }
+                catch (Exception e)
+                {
+                    // Ein gescheiterter Durchgang darf den nächsten nicht verhindern und muss im Messfenster stehen
+                    keyTest = null;
+                    var text = $"{tests[i].Driver}: {e.GetType().Name} {e.HResult:X8} {e.Message}";
+                    Note(text);
+                    Send(new { t = "measure", phase = "failed", text });
+                    continue;
+                }
                 keyTest = null;
                 if (result == null) break;
-                try { File.AppendAllText(Path.Combine(Win.Data, "messungen.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {result}{Environment.NewLine}"); } catch (IOException) { }
+                Note(result.ToString());
                 Send(new { t = "measure", phase = "result", result });
             }
         }

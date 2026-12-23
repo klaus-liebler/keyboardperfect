@@ -427,6 +427,7 @@ function openMeasure() {
   native.onMeasure = (m) => {
     if (m.phase === 'hit') text(status, `Durchgang ${m.step + 1} von ${m.steps}: Schlage eine Taste kräftig an, halte sie etwa eine Sekunde und lass los. ${m.hits} von ${m.of}`);
     else if (m.phase === 'result') { measured.push(m.result); draw(); }
+    else if (m.phase === 'failed') list.append(h('p', {}, `Durchgang nicht möglich: ${m.text}`));
     else { measureRunning = false; text(go, 'Noch einmal messen'); text(status, 'Fertig. Für einen Vergleich etwas ändern, zum Beispiel Klangeffekte ausschalten, und noch einmal messen.'); }
   };
   draw();
