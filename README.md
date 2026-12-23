@@ -16,6 +16,8 @@ Begleitkeyboard für USB-MIDI-Keyboards wie das M-Audio Axiom 61. Zwei Fassungen
 
 `KeyboardPerfect --ohne-fenster` startet nur den Dienst und liest MIDI-Meldungen als Hex-Zeilen von der Standardeingabe; so läuft das Programm für Tests auch unter Linux (ohne Ton, mit `KP_AUFNAHME=datei.f32` als Mitschnitt).
 
+`KeyboardPerfect --pruefe-ton | more` öffnet alle Ausgabearten still und nennt Puffer, Verzögerung und Aussetzer.
+
 ## Aufbau
 
 - `native/Engine/` Spielmodi, Akkorderkennung, Begleitautomatik in C#, Klang über MeltySynth. Muss dieselben Noten liefern wie `src/engine/`: `tools/native/reference.ts` und `native/Check` schreiben beide Protokolle zum Vergleichen.

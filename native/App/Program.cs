@@ -15,6 +15,7 @@ using KeyboardPerfect.Engine;
 const int FirstPort = 47821;
 var PortFile = Path.Combine(Win.Data, "adresse.txt");
 var showWindow = !args.Contains("--ohne-fenster");
+if (args.Contains("--pruefe-ton")) { CheckAudio(); return 0; }
 try { return Run(); }
 catch (Exception e) { Message(e.ToString()); return 1; }
 
@@ -147,6 +148,29 @@ int Run()
     done.Wait();
     listener.Stop();
     return 0;
+}
+
+/// Öffnet jede Ausgabeart mit verschiedenen Puffern je drei Sekunden lang still und schreibt, was das Gerät hergibt
+static void CheckAudio()
+{
+    foreach (var d in AudioOutput.Devices()) Console.WriteLine($"Gerät: {d.Name}{(d.Bluetooth ? " (Bluetooth)" : "")}");
+    foreach (var n in AudioOutput.AsioDrivers()) Console.WriteLine($"ASIO-Treiber: {n}");
+    foreach (var driver in new[] { "exclusive", "shared" })
+        foreach (var ms in new[] { 0.0, 3, 5, 10 })
+            try
+            {
+                using var o = AudioOutput.Open(new(driver, "", ms));
+                var calls = 0;
+                o.Failed = e => Console.WriteLine($"  Abbruch: {e}");
+                o.Start((l, r) => { l.Clear(); r.Clear(); calls++; });
+                Thread.Sleep(3000);
+                var i = o.Info;
+                Console.WriteLine($"{driver}, {ms} ms gewünscht: {i.Driver}, {i.DeviceName}, {i.SampleRate} Hz, Puffer {1000.0 * i.BufferFrames / i.SampleRate:F2} ms, rechnerisch {i.LatencyMs} ms, {calls} Aufrufe, {o.Dropouts} Aussetzer. {i.Note}");
+            }
+            catch (Exception e) { Console.WriteLine($"{driver}, {ms} ms gewünscht: {e.GetType().Name} {e.HResult:X8} {e.Message}"); }
+    using var midi = new MidiInput((_, _, _) => { }, _ => { });
+    Thread.Sleep(500);
+    Console.WriteLine($"MIDI-Eingänge: {string.Join(", ", midi.Current.All)} {midi.Current.Error}");
 }
 
 static Stream? Resource(string name) => Assembly.GetExecutingAssembly().GetManifestResourceStream("ui/" + name);
