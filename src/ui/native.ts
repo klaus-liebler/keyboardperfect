@@ -13,7 +13,7 @@ export interface AudioReport {
   asio: string[];
 }
 export interface Inputs { all: string[]; used: string[]; error: string }
-export interface KeyResult { driver: string; deviceName: string; shownMs: number; used: number; of: number; totalMs: number; minMs: number; maxMs: number; hitToMidiMs: number; midiToToneMs: number }
+export interface KeyResult { driver: string; deviceName: string; shownMs: number; used: number; of: number; totalMs: number; minMs: number; maxMs: number; hitToMidiMs: number; midiToToneMs: number; microphone: string }
 export type Measure = { phase: 'hit'; step: number; steps: number; hits: number; of: number } | { phase: 'result'; result: KeyResult } | { phase: 'failed'; text: string } | { phase: 'end' };
 export const AUDIO_DEFAULT: AudioConfig = { driver: 'exclusive', device: '', bufferMs: 0, auto: true };
 

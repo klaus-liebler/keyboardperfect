@@ -105,10 +105,10 @@ public static class LatencyProbe
             if (!done.Wait(60_000)) return null;
             Thread.Sleep(500);
             var (samples, stamps, rate) = mic.Stop();
-            return aborted ? null : Evaluate(config, o.Info, samples, stamps, rate);
+            return aborted ? null : Evaluate(o.Info, mic.Name, samples, stamps, rate);
         }
 
-        KeyResult Evaluate(AudioConfig c, AudioInfo info, float[] s, double[] stamps, int rate)
+        KeyResult Evaluate(AudioInfo info, string micName, float[] s, double[] stamps, int rate)
         {
             var template = Click(rate);
             List<double> total = [], toMidi = [], toTone = [];
@@ -139,14 +139,14 @@ public static class LatencyProbe
             }
             static double Mid(List<double> v) => v.Count == 0 ? 0 : Math.Round(v.Order().ElementAt(v.Count / 2), 1);
             return new(info.Driver, info.DeviceName, info.LatencyMs, total.Count, Strikes, Mid(total),
-                total.Count == 0 ? 0 : Math.Round(total.Min(), 1), total.Count == 0 ? 0 : Math.Round(total.Max(), 1), Mid(toMidi), Mid(toTone));
+                total.Count == 0 ? 0 : Math.Round(total.Min(), 1), total.Count == 0 ? 0 : Math.Round(total.Max(), 1), Mid(toMidi), Mid(toTone), micName);
         }
     }
 
     /// <param name="TotalMs">Vom Aufschlag der Taste bis zum Ton, beides am Mikrofon</param>
     /// <param name="HitToMidiMs">Vom Aufschlag am Mikrofon bis zum MIDI-Eingang; um die Mikrofonverzögerung zu klein</param>
     /// <param name="MidiToToneMs">Vom MIDI-Eingang bis zum Ton am Mikrofon; um die Mikrofonverzögerung zu groß</param>
-    public sealed record KeyResult(string Driver, string DeviceName, double ShownMs, int Used, int Of, double TotalMs, double MinMs, double MaxMs, double HitToMidiMs, double MidiToToneMs);
+    public sealed record KeyResult(string Driver, string DeviceName, double ShownMs, int Used, int Of, double TotalMs, double MinMs, double MaxMs, double HitToMidiMs, double MidiToToneMs, string Microphone);
 
     /// Stelle, an der der Klick in den nächsten `length` Samples beginnt; null, wenn er sich nicht klar abhebt
     static int? Find(float[] samples, int from, float[] template, int length)
@@ -184,7 +184,9 @@ public static class LatencyProbe
         public Microphone()
         {
             using var e = new MMDeviceEnumerator();
-            device = e.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+            // Beim Einstecken eines Kopfhörers wechselt das Standardmikrofon zur Klinke, das eingebaute hört aber Tasten und Ton
+            device = e.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active).FirstOrDefault(d => d.FriendlyName.Contains("Array", StringComparison.OrdinalIgnoreCase))
+                ?? e.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
             client = device.CreateAudioClient();
             // Rauschunterdrückung würde Klicks verschlucken
             try { client.SetClientProperties(AudioStreamCategory.Media, AudioClientStreamOptions.Raw); } catch { }

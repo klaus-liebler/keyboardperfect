@@ -421,7 +421,7 @@ function openMeasure() {
   const status = h('p', { class: 'measure', role: 'status' }, 'Lege das Notebook neben das Keyboard, Mikrofon möglichst nah an den Tasten. Lautstärke etwa halb, im Raum ruhig.');
   const list = h('div', { class: 'midilog short' });
   const draw = () => list.replaceChildren(...measured.map((r) => h('p', {}, r.used < 4
-    ? `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: nur ${r.used} von ${r.of} Anschlägen auswertbar. Bitte kräftiger anschlagen und näher ans Mikrofon.`
+    ? `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: nur ${r.used} von ${r.of} Anschlägen auswertbar. Gehört hat „${r.microphone}“. Bitte kräftiger anschlagen und näher an dieses Mikrofon.`
     : `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: vom Tastenanschlag bis zum Ton ${de(r.totalMs)} ms (${de(r.minMs)} bis ${de(r.maxMs)}, ${r.used} von ${r.of} Anschlägen). Rohwerte: Anschlag bis MIDI ${de(r.hitToMidiMs)} ms, MIDI bis Ton ${de(r.midiToToneMs)} ms.`)));
   const go = h('button', { onclick: () => { if (measureRunning) native.measureStop(); else { measureRunning = true; text(go, 'Abbrechen'); native.measure(); } } }, 'Messung starten');
   native.onMeasure = (m) => {
