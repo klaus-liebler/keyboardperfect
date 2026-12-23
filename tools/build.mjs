@@ -16,11 +16,11 @@ fs.rmSync(dist, { recursive: true, force: true });
 fs.mkdirSync(dist);
 
 const opts = {
-  absWorkingDir: root, bundle: true, minify: !args.includes('--serve'), target: 'chrome111', charset: 'utf8', outdir: dist,
+  absWorkingDir: root, bundle: true, minify: !native && !args.includes('--serve'), target: 'chrome111', charset: 'utf8', outdir: dist,
   entryPoints: { app: 'src/ui/main.ts', style: 'src/ui/style.css', ...(native ? {} : { worklet: 'src/worklet.ts' }) },
   define: { NATIVE: String(native) }, logLevel: 'info',
 };
-const STATIC = native ? { 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' } : { 'libfluidsynth.js': 'vendor/libfluidsynth.cjs', 'js-synthesizer.worklet.js': 'vendor/js-synthesizer.worklet.js', 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' };
+const STATIC = native ? {} : { 'libfluidsynth.js': 'vendor/libfluidsynth.cjs', 'js-synthesizer.worklet.js': 'vendor/js-synthesizer.worklet.js', 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' };
 const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
 for (const [name, from] of Object.entries(STATIC)) fs.copyFileSync(path.join(root, from), path.join(dist, name));
 fs.writeFileSync(path.join(dist, 'index.html'), html
@@ -29,7 +29,7 @@ fs.writeFileSync(path.join(dist, 'index.html'), html
 
 if (native) {
   const { readPresets } = await import('../src/ui/soundfont.ts');
-  fs.writeFileSync(path.join(dist, 'presets.json'), JSON.stringify(readPresets(new Uint8Array(fs.readFileSync(path.join(dist, 'GeneralUser-GS.sf2'))), 0)));
+  fs.writeFileSync(path.join(dist, 'presets.json'), JSON.stringify(readPresets(new Uint8Array(fs.readFileSync(path.join(root, 'public/GeneralUser-GS.sf2'))), 0)));
   execFileSync(process.execPath, [path.join(root, 'tools/native/export-styles.ts'), path.join(dist, 'styles-native.json')]);
 }
 

@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    dotnet run                                  startet das Programm
+    dotnet publish -c Release -r win-x64        erzeugt eine einzelne KeyboardPerfect.exe
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>KeyboardPerfect</RootNamespace>
+    <Version>0.4.0</Version>
+    <ApplicationIcon>native/App/app.ico</ApplicationIcon>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DebugType>embedded</DebugType>
+    <!-- Klang wird in Echtzeit gerechnet: auch bei "dotnet run" sofort optimierter Code -->
+    <Optimize>true</Optimize>
+    <TieredCompilationQuickJit>false</TieredCompilationQuickJit>
+    <!-- Windows-Teile sind zur Laufzeit abgesichert (OperatingSystem.IsWindows) -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+  <!-- Nur mit -r: alles in eine Datei, vorkompiliert -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="native/App/**/*.cs" />
+    <PackageReference Include="NAudio.Wasapi" Version="3.4.0" />
+    <PackageReference Include="NAudio.Asio" Version="3.4.0" />
+    <ProjectReference Include="native/Engine/Engine.csproj" />
+    <EmbeddedResource Include="native/App/ui/*" LogicalName="ui/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="public/GeneralUser-GS.sf2;public/styles.json" LogicalName="ui/%(Filename)%(Extension)" />
+    <UiSource Include="src/**/*.ts;src/**/*.css;src/index.html;public/styles.json;tools/build.mjs;tools/native/export-styles.ts" />
+  </ItemGroup>
+  <!-- Die fertige Oberfläche liegt im Repository. Neu gebaut wird sie nur nach Änderungen und nur, wenn "npm install" gelaufen ist. -->
+  <Target Name="BuildUi" BeforeTargets="PrepareResources" Inputs="@(UiSource)" Outputs="native/App/ui/app.js" Condition="Exists('node_modules/esbuild')">
+    <Exec Command="node tools/build.mjs --native" />
+  </Target>
+</Project>
