@@ -2,9 +2,9 @@
  * Spiel-Engine: verteilt MIDI-Eingaben je Modus auf Stimmen und steuert die Begleitautomatik.
  * Der Klangerzeuger ist nur über `Synth` angebunden und damit austauschbar.
  */
-import { Arranger, type ArrangerState } from './arranger.ts';
+import { Arranger, PART_CH, type ArrangerState } from './arranger.ts';
 import { chordName, detectChord, harmonyBelow, type ChordMode } from './chords.ts';
-import { PARTS, type Part, type SectionId, type Style, type Variation } from './style.ts';
+import { PARTS, type Part, type RecTrack, type SectionId, type Style, type Variation } from './style.ts';
 import { STYLES } from './styles.ts';
 
 export interface Synth {
@@ -55,7 +55,9 @@ export type Action =
 
 export interface EngineState { settings: Settings; arranger: ArrangerState; chord: string | null }
 
-export const CH: Record<MixId, number> = { right: 0, left: 1, drums: 9, perc: 10, bass: 11, ch1: 12, ch2: 13, pad: 14, phr: 15 };
+export const CH: Record<MixId, number> = { right: 0, left: 1, ...PART_CH };
+/** Drumkits, die der mitgelieferte Klangsatz hat; andere Nummern spielen das Standard-Kit */
+const KITS = [0, 1, 2, 8, 16, 24, 25, 26, 32, 40, 48];
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 export class Engine {
@@ -70,18 +72,23 @@ export class Engine {
   private leftKeys = new Set<number>();
   private sinceLeftOn = Infinity;
   private taps: number[] = [];
+  private styles: Style[];
+  /** Kanäle aufgezeichneter Styles: Klang-Kennung, Gruppe und Grundlautstärke */
+  private channels = new Map<number, { sound: string; group: Part; base: number }>();
   private frames = 0;
 
-  constructor(synth: Synth, sampleRate: number, settings: Partial<Settings> = {}) {
+  constructor(synth: Synth, sampleRate: number, settings: Partial<Settings> = {}, extra: Style[] = []) {
+    this.styles = [...STYLES, ...extra];
     this.synth = synth;
     this.rate = sampleRate;
     this.settings = { ...DEFAULTS, ...settings, mix: { ...DEFAULTS.mix, ...settings.mix } };
     this.arranger = new Arranger({
-      noteOn: (p, k, v) => synth.noteOn(CH[p], k, v),
-      noteOff: (p, k) => synth.noteOff(CH[p], k),
+      noteOn: (c, k, v) => synth.noteOn(c, k, v),
+      noteOff: (c, k) => synth.noteOff(c, k),
     }, sampleRate);
     this.arranger.onChange = () => { this.dirty = true; };
     this.arranger.onStyle = (s) => this.styleSounds(s);
+    this.arranger.onTracks = (t) => this.trackSounds(t);
     this.arranger.setStyle(this.findStyle(this.settings.styleId));
     this.arranger.tempo = this.settings.tempo;
     this.applyFlags();
@@ -93,7 +100,9 @@ export class Engine {
     return { settings: { ...this.settings, tempo: this.arranger.tempo }, arranger: this.arranger.state(), chord: c && chordName(c) };
   }
 
-  private findStyle = (id: string): Style => STYLES.find((s) => s.id === id) ?? STYLES[0];
+  private findStyle = (id: string): Style => this.styles.find((s) => s.id === id) ?? this.styles[0];
+
+  addStyle(s: Style) { this.styles = [...this.styles.filter((x) => x.id !== s.id), s]; }
 
   /** Alle Klänge neu setzen, z. B. nach dem Laden eines Klangsatzes. */
   applyVoices() {
@@ -106,6 +115,11 @@ export class Engine {
   }
 
   private styleSounds(s: Style) {
+    this.channels.clear();
+    if (s.sections.A.rec) {
+      this.trackSounds(s.sections.A.rec.tracks);
+      return;
+    }
     for (const p of ['drums', 'perc'] as const) {
       this.synth.program(CH[p], 0, 128, s.kit);
       this.synth.control(CH[p], 91, 25);
@@ -121,13 +135,32 @@ export class Engine {
     this.applyMix();
   }
 
+  private trackSounds(tracks: RecTrack[]) {
+    const s = this.arranger.style;
+    for (const t of tracks) {
+      const base = t.vol ?? s.vol?.[t.group] ?? 90;
+      const drums = t.group === 'drums' || t.group === 'perc';
+      const sound = [t.bank, t.program, t.pan, base, t.reverb, t.chorus].join();
+      if (this.channels.get(t.channel)?.sound === sound) continue;
+      this.channels.set(t.channel, { sound, group: t.group, base });
+      if (drums) this.synth.program(t.channel, 0, 128, KITS.includes(t.program) ? t.program : 0);
+      else this.synth.program(t.channel, 0, t.bank, t.program);
+      this.synth.control(t.channel, 10, t.pan);
+      this.synth.control(t.channel, 91, t.reverb ?? (t.group === 'bass' ? 12 : drums ? 25 : 45));
+      this.synth.control(t.channel, 93, t.chorus ?? 0);
+    }
+    this.applyMix();
+  }
+
   private applyMix() {
     const s = this.arranger.style;
     const { mix } = this.settings;
-    const set = (id: MixId, base: number) => this.synth.control(CH[id], 7, clamp(Math.round((base * mix[id]) / 100), 0, 127));
+    const vol = (id: MixId, base: number) => clamp(Math.round((base * mix[id]) / 100), 0, 127);
+    const set = (id: MixId, base: number) => this.synth.control(CH[id], 7, vol(id, base));
     set('right', 127);
     set('left', 116);
-    for (const p of PARTS) set(p, p === 'drums' ? s.drumVol : p === 'perc' ? s.percVol : s.parts[p]?.vol ?? 0);
+    if (s.sections.A.rec) { for (const [ch, c] of this.channels) this.synth.control(ch, 7, vol(c.group, c.base)); }
+    else for (const p of PARTS) set(p, p === 'drums' ? s.drumVol : p === 'perc' ? s.percVol : s.parts[p]?.vol ?? 0);
   }
 
   private applyFlags() {
@@ -172,8 +205,9 @@ export class Engine {
       case 'tempoUp': return this.configure({ tempo: arr.tempo + 2 });
       case 'tempoDown': return this.configure({ tempo: arr.tempo - 2 });
       case 'styleNext': case 'stylePrev': {
-        const i = STYLES.findIndex((x) => x.id === s.styleId) + (a === 'styleNext' ? 1 : STYLES.length - 1);
-        return this.configure({ styleId: STYLES[i % STYLES.length].id });
+        const all = this.styles;
+        const i = all.findIndex((x) => x.id === s.styleId) + (a === 'styleNext' ? 1 : all.length - 1);
+        return this.configure({ styleId: all[i % all.length].id });
       }
     }
     if (s.mode !== 3) return;

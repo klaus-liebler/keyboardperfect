@@ -1,5 +1,6 @@
 /** Läuft im Audio-Thread: Engine + FluidSynth (WASM). */
 import { Engine, type Action, type Settings } from './engine/engine.ts';
+import type { Style } from './engine/style.ts';
 import { FluidSynth, limit } from './engine/fluid.ts';
 
 declare const sampleRate: number;
@@ -12,7 +13,8 @@ export type ToEngine =
   | { t: 'midi'; data: number[] }
   | { t: 'set'; patch: Partial<Settings> }
   | { t: 'action'; id: Action }
-  | { t: 'master'; value: number };
+  | { t: 'master'; value: number }
+  | { t: 'style'; style: Style };
 
 class KeyboardProcessor extends AudioWorkletProcessor {
   private synth!: FluidSynth;
@@ -22,19 +24,19 @@ class KeyboardProcessor extends AudioWorkletProcessor {
   private peak = 0;
   private blocks = 0;
 
-  constructor(opts: { processorOptions: { settings: Partial<Settings>; master: number } }) {
+  constructor(opts: { processorOptions: { settings: Partial<Settings>; master: number; styles: Style[] } }) {
     super();
     this.master = opts.processorOptions.master;
-    void this.init(opts.processorOptions.settings);
+    void this.init(opts.processorOptions.settings, opts.processorOptions.styles);
   }
 
-  private async init(settings: Partial<Settings>) {
+  private async init(settings: Partial<Settings>, styles: Style[]) {
     try {
       // Das WASM-Modul wird asynchron übersetzt; auf langsamen Rechnern ist es hier noch nicht fertig
       const { Synthesizer } = AudioWorkletGlobalScope.JSSynth;
       await Synthesizer.waitForWasmInitialized();
       this.synth = new FluidSynth(new Synthesizer(), sampleRate);
-      this.engine = new Engine(this.synth, sampleRate, settings);
+      this.engine = new Engine(this.synth, sampleRate, settings, styles);
       // Bis hierhin eingetroffene Nachrichten warten im Port und werden jetzt zugestellt
       this.port.onmessage = (e) => this.receive(e.data);
     } catch (err) {
@@ -47,6 +49,7 @@ class KeyboardProcessor extends AudioWorkletProcessor {
       case 'midi': this.engine.midi(m.data); break;
       case 'set': this.engine.configure(m.patch); break;
       case 'action': this.engine.action(m.id); break;
+      case 'style': this.engine.addStyle(m.style); this.engine.configure({ styleId: m.style.id }); break;
       case 'master': this.master = m.value; break;
       case 'font':
         try {

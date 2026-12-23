@@ -3,12 +3,16 @@
  * Kennt weder Web Audio noch Oberfläche; Töne gehen an das `Out`-Interface.
  */
 import { bassNote, voicing, type Chord } from './chords.ts';
-import { DRUM_KEYS, PPQ, compile, type CompiledBar, type NoteEvent, type Part, type Section, type SectionId, type Style, type Variation } from './style.ts';
+import { playKey } from './transpose.ts';
+import { DRUM_KEYS, PPQ, compile, type CompiledBar, type NoteEvent, type Part, type RecTrack, type Section, type SectionId, type Style, type Variation } from './style.ts';
 
 export interface Out {
-  noteOn(part: Part, key: number, vel: number): void;
-  noteOff(part: Part, key: number): void;
+  noteOn(ch: number, key: number, vel: number): void;
+  noteOff(ch: number, key: number): void;
 }
+
+/** Feste MIDI-Kanäle der Begleitstimmen; aufgezeichnete Styles bringen eigene mit */
+export const PART_CH: Record<Part, number> = { drums: 9, perc: 10, bass: 11, ch1: 12, ch2: 13, pad: 14, phr: 15 };
 
 export interface ArrangerState {
   playing: boolean;
@@ -21,7 +25,7 @@ export interface ArrangerState {
   beat: number;
 }
 
-interface Sounding { part: Part; key: number; off: number; ev: NoteEvent }
+interface Sounding { part: Part; ch: number; key: number; on: number; off: number; ev: NoteEvent }
 
 /** Wartezeit, bis ein gegriffener Akkord als vollständig gilt. */
 const CHORD_SETTLE_MS = 28;
@@ -35,6 +39,8 @@ export class Arranger {
   onChange: () => void = () => {};
   /** Der Style ist jetzt aktiv: Klänge umschalten */
   onStyle: (s: Style) => void = () => {};
+  /** Neue Sektion mit aufgezeichneten Spuren: Klänge der Kanäle prüfen */
+  onTracks: (t: RecTrack[]) => void = () => {};
   private nextStyle: Style | null = null;
 
   playing = false;
@@ -99,7 +105,7 @@ export class Arranger {
     const changed = !this.chord || this.chord.root !== c.root || this.chord.quality !== c.quality || this.chord.bass !== c.bass;
     this.chord = c;
     if (this.section && !this.keyChord) this.keyChord = c;
-    if (this.playing && changed && !this.data.prog) this.reharmonize();
+    if (this.playing && changed && !this.data.prog && !this.data.hold) this.reharmonize();
     for (const ev of this.deferred) this.play(ev);
     this.deferred = [];
     this.onChange();
@@ -108,6 +114,7 @@ export class Arranger {
   /** Der gerade klingende Akkord: gegriffen, oder Stufe der Intro-/Outro-Folge. */
   private activeChord(): Chord | null {
     const prog = this.data?.prog;
+    if (this.data?.hold) return this.keyChord ?? this.chord;
     if (!prog) return this.chord;
     const key = this.keyChord ?? this.chord;
     if (!key) return null;
@@ -124,12 +131,12 @@ export class Arranger {
     const held = this.sounding.filter((s) => s.part !== 'drums' && s.part !== 'perc');
     this.sounding = this.sounding.filter((s) => s.part === 'drums' || s.part === 'perc');
     const seen = new Set<NoteEvent>();
-    for (const s of held) this.out.noteOff(s.part, s.key);
+    for (const s of held) this.out.noteOff(s.ch, s.key);
     for (const s of held) {
       if (seen.has(s.ev)) continue;
       seen.add(s.ev);
       const left = s.off - this.absTick;
-      if (left > PPQ / 8) this.play({ ...s.ev, len: left });
+      if (left > PPQ / 8 && s.ev.track?.rule?.rtr !== 0) this.play({ ...s.ev, len: left });
     }
   }
 
@@ -214,7 +221,8 @@ export class Arranger {
     this.bar = 0;
     this.tick = 0;
     if (id === 'intro' || id === 'outro') this.keyChord = this.pendingChord ? null : this.chord;
-    if (was === 'intro' || this.data.prog) this.releasePitched();
+    if (was === 'intro' || this.data.prog || this.data.rec) this.releasePitched();
+    if (this.data.rec) this.onTracks(this.data.rec.tracks);
     this.current = compile(this.style, id, this.variation, 0);
   }
 
@@ -278,6 +286,11 @@ export class Arranger {
         const t = this.tick;
         this.enter(id);
         this.tick = t;
+        // Lange Töne, die im Fill schon klingen würden, mitten im Takt aufnehmen
+        if (this.data.rec) for (const [at, evs] of this.current!) if (at < t) for (const ev of evs) {
+          const left = at + ev.len - t;
+          if (ev.part !== 'drums' && ev.part !== 'perc' && left > PPQ) this.play({ ...ev, len: left });
+        }
       }
       this.onChange();
     }
@@ -290,7 +303,7 @@ export class Arranger {
       sync();
       this.sounding = this.sounding.filter((s) => {
         if (s.off > this.absTick) return true;
-        this.out.noteOff(s.part, s.key);
+        this.out.noteOff(s.ch, s.key);
         return false;
       });
     }
@@ -309,7 +322,16 @@ export class Arranger {
   private play(ev: NoteEvent) {
     const { part, ch } = ev;
     let keys: number[];
-    if (part === 'drums' || part === 'perc') keys = [DRUM_KEYS[ev.drum!]];
+    const channel = ev.track?.channel ?? PART_CH[part];
+    if (ev.track) {
+      const { rule, chords, roots } = ev.track;
+      if (!rule) keys = [ev.key!];
+      else {
+        const chord = this.activeChord();
+        if (!chord || (chords && !chords.has(chord.quality)) || (roots && !roots.has(chord.root))) return;
+        keys = [playKey(ev.key!, rule, chord, this.slashBass)];
+      }
+    } else if (part === 'drums' || part === 'perc') keys = [DRUM_KEYS[ev.drum!]];
     else {
       const chord = this.activeChord();
       if (!chord) return;
@@ -325,23 +347,28 @@ export class Arranger {
     this.seed = (this.seed * 1103515245 + 12345) & 0x7fffffff;
     const vel = Math.max(1, Math.min(127, ev.vel + ((this.seed >> 16) % 9) - 4));
     for (const key of keys) {
-      const dup = this.sounding.findIndex((s) => s.part === part && s.key === key);
-      if (dup >= 0) { this.out.noteOff(part, key); this.sounding.splice(dup, 1); }
-      this.out.noteOn(part, key, vel);
-      this.sounding.push({ part, key, off: this.absTick + ev.len, ev });
+      const dup = this.sounding.findIndex((s) => s.ch === channel && s.key === key);
+      if (dup >= 0) {
+        // Zwei Töne fallen im Zielakkord zusammen: nur einmal anschlagen
+        if (this.sounding[dup].on === this.absTick) continue;
+        this.out.noteOff(channel, key);
+        this.sounding.splice(dup, 1);
+      }
+      this.out.noteOn(channel, key, vel);
+      this.sounding.push({ part, ch: channel, key, on: this.absTick, off: this.absTick + ev.len, ev });
     }
   }
 
   private releasePitched() {
     this.sounding = this.sounding.filter((s) => {
       if (s.part === 'drums' || s.part === 'perc') return true;
-      this.out.noteOff(s.part, s.key);
+      this.out.noteOff(s.ch, s.key);
       return false;
     });
   }
 
   private silence() {
-    for (const s of this.sounding) this.out.noteOff(s.part, s.key);
+    for (const s of this.sounding) this.out.noteOff(s.ch, s.key);
     this.sounding = [];
   }
 }

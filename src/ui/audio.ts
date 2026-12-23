@@ -1,5 +1,6 @@
 /** Startet AudioContext, WASM-Synthesizer und Engine im Audio-Thread. */
 import type { EngineState, Settings, Action } from '../engine/engine.ts';
+import type { Style } from '../engine/style.ts';
 import type { ToEngine } from '../worklet.ts';
 
 /** In der Ein-Datei-Fassung stecken die Dateien im HTML, sonst liegen sie daneben. */
@@ -28,7 +29,7 @@ export class AudioHost {
   onError: (msg: string) => void = () => {};
   onPeak: (v: number) => void = () => {};
 
-  async start(settings: Partial<Settings>, master: number, latency: AudioContextLatencyCategory | number) {
+  async start(settings: Partial<Settings>, master: number, latency: AudioContextLatencyCategory | number, loadStyles: () => Promise<Style[]>) {
     this.ctx = new AudioContext({ latencyHint: latency });
     // Noch innerhalb der Nutzergeste, sonst bleibt der Ton gesperrt
     const resumed = this.ctx.resume();
@@ -37,8 +38,9 @@ export class AudioHost {
       const embedded = document.getElementById(`asset:${name}`)?.textContent?.trim();
       await this.ctx.audioWorklet.addModule(embedded ? `data:text/javascript;base64,${embedded}` : name);
     }
+    const styles = await loadStyles();
     this.node = new AudioWorkletNode(this.ctx, 'keyboardperfekt', {
-      numberOfInputs: 0, outputChannelCount: [2], processorOptions: { settings, master },
+      numberOfInputs: 0, outputChannelCount: [2], processorOptions: { settings, master, styles },
     });
     this.node.onprocessorerror = () => this.crash('Der Audio-Prozess ist abgestürzt. Bitte die Seite neu laden.');
     this.node.port.onmessage = ({ data }) => {
@@ -69,6 +71,7 @@ export class AudioHost {
   }
   midi(data: number[]) { this.post({ t: 'midi', data }); }
   set(patch: object) { this.post({ t: 'set', patch }); }
+  style(style: Style) { this.post({ t: 'style', style }); }
   action(id: Action) { this.post({ t: 'action', id }); }
   master(value: number) { this.post({ t: 'master', value }); }
   get latencyMs() { return Math.round(((this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0)) * 1000); }

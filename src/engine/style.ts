@@ -10,6 +10,8 @@
  * Kürzere Muster werden wiederholt, bis die Sektion voll ist.
  */
 
+import type { Rule } from './transpose.ts';
+
 export const PPQ = 480;
 
 export const PARTS = ['drums', 'perc', 'bass', 'ch1', 'ch2', 'pad', 'phr'] as const;
@@ -38,9 +40,31 @@ export interface Section {
   ch2?: string;
   pad?: string;
   phr?: string;
+  /** Aufgezeichnete Spuren (MMA, Yamaha) statt Textmuster */
+  rec?: Recording;
+  /** Akkordwechsel ignorieren: Yamaha-Intros und -Endings bringen ihre Harmonien selbst mit */
+  hold?: boolean;
   /** Eigene Akkordfolge relativ zur Tonart, je Takt "Halbtöne:Typ", halbe Takte mit "/" */
   prog?: { major: string[]; minor: string[] };
 }
+
+export interface RecTrack {
+  group: Part;
+  channel: number;
+  bank: number;
+  program: number;
+  pan: number;
+  /** Überschreibt die Lautstärke der Gruppe */
+  vol?: number;
+  reverb?: number;
+  chorus?: number;
+  rule?: Rule;
+  /** Spur spielt nur bei diesen Akkordtypen / Grundtönen */
+  chords?: Set<string>;
+  roots?: Set<number>;
+}
+/** Je Takt flache Fünfergruppen: Tick, Spur, Taste, Anschlag, Länge */
+export interface Recording { tracks: RecTrack[]; bars: number[][] }
 
 export interface PartSound {
   program: number;
@@ -67,9 +91,13 @@ export interface Style {
   percVol: number;
   parts: Partial<Record<PitchedPart, PartSound>>;
   sections: Record<SectionId, Section>;
+  /** Gruppe in der Style-Auswahl */
+  group?: string;
+  /** Grundlautstärke je Stimmgruppe für aufgezeichnete Styles */
+  vol?: Partial<Record<Part, number>>;
 }
 
-export interface NoteEvent { part: Part; ch: string; vel: number; len: number; drum?: string }
+export interface NoteEvent { part: Part; ch: string; vel: number; len: number; drum?: string; track?: RecTrack; key?: number }
 export type CompiledBar = Map<number, NoteEvent[]>;
 
 const DRUM_VEL: Record<string, number> = { X: 118, x: 98, o: 72, g: 42 };
@@ -96,9 +124,21 @@ export function compile(style: Style, id: SectionId, variation: Variation, bar: 
       });
     }
   }
-  // Fill-ins ohne eigene Tonspuren lassen die laufende Variation weiterspielen.
   const main = style.sections[variation];
   const fill = id === 'fill1' || id === 'fill2';
+  const rec = sec.rec ?? (fill ? main.rec : undefined);
+  if (rec) {
+    const e = rec.bars[bar % rec.bars.length];
+    for (let i = 0; i < e.length; i += 5) {
+      const track = rec.tracks[e[i + 1]];
+      const drums = track.group === 'drums' || track.group === 'perc';
+      if (drums && rec !== sec.rec) continue;
+      const ev: NoteEvent = { part: track.group, ch: '', track, key: e[i + 2], vel: e[i + 3], len: e[i + 4] };
+      const l = out.get(e[i]);
+      if (l) l.push(ev); else out.set(e[i], [ev]);
+    }
+  }
+  // Fill-ins ohne eigene Tonspuren lassen die laufende Variation weiterspielen.
   for (const part of ['bass', 'ch1', 'ch2', 'pad', 'phr'] as const) {
     const pat = sec[part] ?? (fill ? main[part] : undefined);
     const sound = style.parts[part];

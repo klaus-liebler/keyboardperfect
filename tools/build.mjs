@@ -14,7 +14,7 @@ const opts = {
   absWorkingDir: root, bundle: true, minify: !args.includes('--serve'), target: 'chrome111', charset: 'utf8', outdir: dist,
   entryPoints: { app: 'src/ui/main.ts', worklet: 'src/worklet.ts', style: 'src/ui/style.css' }, logLevel: 'info',
 };
-const STATIC = { 'libfluidsynth.js': 'vendor/libfluidsynth.cjs', 'js-synthesizer.worklet.js': 'vendor/js-synthesizer.worklet.js', 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2' };
+const STATIC = { 'libfluidsynth.js': 'vendor/libfluidsynth.cjs', 'js-synthesizer.worklet.js': 'vendor/js-synthesizer.worklet.js', 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' };
 const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
 for (const [name, from] of Object.entries(STATIC)) fs.copyFileSync(path.join(root, from), path.join(dist, name));
 fs.writeFileSync(path.join(dist, 'index.html'), html
@@ -37,7 +37,7 @@ if (args.includes('--serve')) {
   await build(opts);
   if (args.includes('--single')) {
     const b64 = (f) => fs.readFileSync(path.join(dist, f)).toString('base64');
-    const assets = ['libfluidsynth.js', 'js-synthesizer.worklet.js', 'worklet.js', 'GeneralUser-GS.sf2']
+    const assets = ['libfluidsynth.js', 'js-synthesizer.worklet.js', 'worklet.js', 'styles.json', 'GeneralUser-GS.sf2']
       .map((f) => `<script type="text/plain" id="asset:${f}">${b64(f)}</script>`).join('\n');
     const js = fs.readFileSync(path.join(dist, 'app.js'), 'utf8').replaceAll('</script', '<\\/script');
     fs.writeFileSync(path.join(dist, 'KeyboardPerfekt.html'), html

@@ -3,6 +3,10 @@ import { Controls, DEFAULT_BINDINGS, isFader, sourceLabel, type Bindings, type T
 import { CATEGORIES, readPresets, type Preset } from './soundfont.ts';
 import { DEFAULTS, type Action, type EngineState, type MixId, type Settings, type Voice } from '../engine/engine.ts';
 import { STYLES } from '../engine/styles.ts';
+import { fromMma, type MmaStyle } from '../engine/recorded.ts';
+import { parseYamaha } from '../engine/yamaha.ts';
+import { loadOwnStyles, saveOwnStyle } from './store.ts';
+import type { Style } from '../engine/style.ts';
 import { noteName } from '../engine/chords.ts';
 
 /* ---------- Gespeicherte Einstellungen ---------- */
@@ -20,6 +24,7 @@ let latency = read<'interactive' | 'balanced' | 0>('latency', 'interactive');
 let inputId = read<string>('input', '');
 let engine: EngineState | null = null;
 let presets: Preset[] = [];
+let styles: Style[] = STYLES.map((s) => ({ ...s, group: 'Standard' }));
 let access: MIDIAccess | null = null;
 let midiError = '';
 let mapping = false;
@@ -137,7 +142,7 @@ const vLeft = voicePanel('left');
 
 /* ---------- Anzeige ---------- */
 
-const styleSel = h('select', { 'aria-label': 'Style', onchange: () => { set({ styleId: styleSel.value }); styleSel.blur(); } }, ...STYLES.map((s) => h('option', { value: s.id }, s.name)));
+const styleSel = h('button', { class: 'stylename', 'aria-label': 'Style wählen', onclick: () => openStyles() });
 const chordEl = h('strong', { 'aria-live': 'off' });
 const sectionEl = h('span');
 const beatsEl = h('div', { class: 'beats' });
@@ -298,6 +303,41 @@ function openPicker(hand: 'right' | 'left') {
   dialog.showModal();
 }
 
+function openStyles() {
+  const groups = [...new Set(styles.map((s) => s.group!))];
+  let group = styles.find((s) => s.id === settings.styleId)?.group ?? groups[0];
+  const cats = h('div', { class: 'cats' });
+  const list = h('div', { class: 'presets', style: '--c:var(--go)' });
+  const msg = h('small', { role: 'status' }, 'Dateien mit den Endungen .sty, .prs, .sst, .bcs, .pcs, .pst und .fps');
+  const file = h('input', { type: 'file', accept: '.sty,.prs,.sst,.bcs,.pcs,.pst,.fps', multiple: true, onchange: async () => {
+    const ok: string[] = [], bad: string[] = [];
+    for (const f of file.files ?? []) {
+      try {
+        const data = new Uint8Array(await f.arrayBuffer());
+        const st = parseYamaha(data, f.name);
+        styles = [...styles.filter((x) => x.id !== st.id), st];
+        audio.style(st);
+        settings = { ...settings, styleId: st.id };
+        group = st.group!;
+        ok.push(st.name);
+        await saveOwnStyle(st.id, f.name, data);
+      } catch (e) { bad.push(`${f.name}: ${(e as Error).message}`); }
+    }
+    text(msg, [ok.length ? `Geladen: ${ok.join(', ')}.` : '', ...bad].filter(Boolean).join(' '));
+    draw();
+  } });
+  const draw = () => {
+    cats.replaceChildren(...[...new Set(styles.map((s) => s.group!))].map((g) => h('button', { 'aria-pressed': g === group, onclick: () => { group = g; draw(); } }, g)));
+    list.replaceChildren(...styles.filter((s) => s.group === group).map((s) => h('button', {
+      'aria-pressed': s.id === settings.styleId,
+      onclick: () => { settings = { ...settings, styleId: s.id }; set({ styleId: s.id }); draw(); },
+    }, s.name, h('span', { class: 'meta' }, `${s.beats}er-Takt, Tempo ${s.tempo}`))));
+  };
+  draw();
+  dialog.replaceChildren(dhead('Style'), h('div', { class: 'picker' }, cats, list), h('label', { class: 'import' }, 'Eigene Yamaha-Styles laden', file, msg));
+  dialog.showModal();
+}
+
 function openSettings() {
   const check = (key: 'slashBass' | 'autoFill' | 'leftAudible') => { const c = h('input', { type: 'checkbox', checked: settings[key], 'aria-label': key, onchange: () => set({ [key]: c.checked }) }); return c; };
   const pick = (val: string, opts: Array<[string, string]>, fn: (v: string) => void) => {
@@ -359,8 +399,8 @@ function render() {
   text(vLeft.extra.querySelector('.splitbtn')!, splitArmed ? 'Jetzt Taste drücken …' : `ab ${noteName(s.split)}${Math.floor(s.split / 12) - 1}, ändern`);
   text(soloName, s.mode === 1 ? presetName(s.right) : `${presetName(s.left)} + ${presetName(s.right)}`);
 
-  if (styleSel.value !== s.styleId) styleSel.value = s.styleId;
-  const style = STYLES.find((x) => x.id === s.styleId)!;
+  const style = styles.find((x) => x.id === s.styleId) ?? styles[0];
+  text(styleSel, style.name);
   text(tempoOut, String(Math.round(s.tempo)));
   text(chordEl, engine!.chord ?? '–');
   text(sectionEl, a.playing ? `${SECTION[a.section!]}, Takt ${a.bar + 1} von ${a.bars}` : a.syncStart ? 'Wartet auf Akkord links' : 'Gestoppt');
@@ -413,7 +453,14 @@ async function boot() {
   startBtn.disabled = true;
   text(startBtn, 'Klänge laden …');
   try {
-    await audio.start(settings, masterGain(), latency);
+    // Der AudioContext muss direkt im Klick entstehen; die Styles kommen aus einer lokalen Datei und sind sofort da
+    const mma = asset('styles.json').then((d) => (JSON.parse(new TextDecoder().decode(d)) as MmaStyle[]).map(fromMma));
+    const own = loadOwnStyles().then((l) => l.flatMap((x) => { try { return [parseYamaha(x.data, x.file)]; } catch { return []; } }));
+    await audio.start(settings, masterGain(), latency, async () => {
+      const extra = [...await mma, ...await own];
+      styles = [...styles.filter((s) => s.group === 'Standard'), ...extra];
+      return extra;
+    });
     const font = await asset('GeneralUser-GS.sf2');
     presets = readPresets(font, 0);
     await audio.loadFont(0, font.buffer);
