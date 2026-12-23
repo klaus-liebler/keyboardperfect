@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 
-namespace KeyboardPerfekt;
+namespace KeyboardPerfect;
 
 /// <summary>MIDI-Eingänge über WinMM. Kurze Meldungen gehen ohne Umweg aus dem Treiber-Rückruf an den Empfänger.</summary>
 public sealed unsafe partial class MidiInput : IDisposable

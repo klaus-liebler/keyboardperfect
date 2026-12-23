@@ -1,5 +1,5 @@
 /**
- * Baut `dist/` (für Webserver) und mit `--single` zusätzlich `dist/KeyboardPerfekt.html` als eine Datei.
+ * Baut `dist/` (für Webserver) und mit `--single` zusätzlich `dist/KeyboardPerfect.html` als eine Datei.
  * `--native` erzeugt stattdessen die Oberfläche für das Windows-Programm in `native/App/ui`.
  */
 import { build, context } from 'esbuild';
@@ -52,7 +52,7 @@ if (args.includes('--serve')) {
     const assets = ['libfluidsynth.js', 'js-synthesizer.worklet.js', 'worklet.js', 'styles.json', 'GeneralUser-GS.sf2']
       .map((f) => `<script type="text/plain" id="asset:${f}">${b64(f)}</script>`).join('\n');
     const js = fs.readFileSync(path.join(dist, 'app.js'), 'utf8').replaceAll('</script', '<\\/script');
-    fs.writeFileSync(path.join(dist, 'KeyboardPerfekt.html'), html
+    fs.writeFileSync(path.join(dist, 'KeyboardPerfect.html'), html
       .replace('<!--STYLE-->', () => `<style>${fs.readFileSync(path.join(dist, 'style.css'), 'utf8')}</style>`)
       .replace('<!--ASSETS-->', () => assets).replace('<!--SCRIPT-->', () => `<script>${js}</script>`));
   }

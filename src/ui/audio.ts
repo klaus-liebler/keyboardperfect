@@ -39,7 +39,7 @@ export class AudioHost {
       await this.ctx.audioWorklet.addModule(embedded ? `data:text/javascript;base64,${embedded}` : name);
     }
     const styles = await loadStyles();
-    this.node = new AudioWorkletNode(this.ctx, 'keyboardperfekt', {
+    this.node = new AudioWorkletNode(this.ctx, 'keyboardperfect', {
       numberOfInputs: 0, outputChannelCount: [2], processorOptions: { settings, master, styles },
     });
     this.node.onprocessorerror = () => this.crash('Der Audio-Prozess ist abgestürzt. Bitte die Seite neu laden.');

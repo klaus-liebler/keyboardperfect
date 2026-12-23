@@ -9,8 +9,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
-using KeyboardPerfekt;
-using KeyboardPerfekt.Engine;
+using KeyboardPerfect;
+using KeyboardPerfect.Engine;
 
 const int FirstPort = 47821;
 var PortFile = Path.Combine(Win.Data, "adresse.txt");
@@ -22,7 +22,7 @@ int Run()
 {
     GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
     // Läuft das Programm schon, nur dessen Fenster noch einmal öffnen
-    using var single = new Mutex(true, "KeyboardPerfekt.Laeuft", out var first);
+    using var single = new Mutex(true, "KeyboardPerfect.Laeuft", out var first);
     if (!first) { if (showWindow) OpenWindow(File.ReadAllText(PortFile)); return 0; }
 
     // Ein eigener kleiner Webserver, weil der von Windows je nach Adresse Administratorrechte verlangt
@@ -173,13 +173,13 @@ static void OpenWindow(string url)
 
 static void Message(string text)
 {
-    if (OperatingSystem.IsWindows()) Win.MessageBoxW(0, text, "KeyboardPerfekt konnte nicht starten", 0x10);
+    if (OperatingSystem.IsWindows()) Win.MessageBoxW(0, text, "KeyboardPerfect konnte nicht starten", 0x10);
     else Console.Error.WriteLine(text);
 }
 
 static partial class Win
 {
-    internal static string Data => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KeyboardPerfekt");
+    internal static string Data => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KeyboardPerfect");
 
     [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
     internal static partial int MessageBoxW(nint owner, string text, string caption, uint type);

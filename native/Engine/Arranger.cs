@@ -1,4 +1,4 @@
-namespace KeyboardPerfekt.Engine;
+namespace KeyboardPerfect.Engine;
 
 public sealed record ArrangerState(bool Playing, bool SyncStart, string? Section, string? Queued, string Variation, int Bar, int Bars, int Beat);
 

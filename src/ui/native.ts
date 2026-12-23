@@ -31,7 +31,7 @@ export class NativeHost {
     return new Promise((ok, fail) => {
       this.ws = new WebSocket(`ws://${location.host}/`);
       this.ws.onopen = () => { this.post({ t: 'init', ...init, styles: init.styles.map(toNative) }); ok(); };
-      this.ws.onclose = () => { fail(new Error('Das Programm antwortet nicht.')); this.onError('KeyboardPerfekt läuft nicht mehr. Bitte dieses Fenster schließen und das Programm neu starten.'); };
+      this.ws.onclose = () => { fail(new Error('Das Programm antwortet nicht.')); this.onError('KeyboardPerfect läuft nicht mehr. Bitte dieses Fenster schließen und das Programm neu starten.'); };
       this.ws.onmessage = ({ data }) => {
         const m = JSON.parse(data);
         if (m.t === 'state') this.onState(m.state);

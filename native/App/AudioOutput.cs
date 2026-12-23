@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
-namespace KeyboardPerfekt;
+namespace KeyboardPerfect;
 
 /// <param name="Driver">exclusive, shared, asio</param>
 /// <param name="Device">Geräte-ID bzw. Name des ASIO-Treibers, leer = Standardgerät</param>

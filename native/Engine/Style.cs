@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace KeyboardPerfekt.Engine;
+namespace KeyboardPerfect.Engine;
 
 /// <summary>Regel, nach der eine aufgezeichnete Spur dem Akkord folgt. Siehe src/engine/transpose.ts.</summary>
 public sealed class Rule

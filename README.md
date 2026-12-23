@@ -1,20 +1,20 @@
-# KeyboardPerfekt
+# KeyboardPerfect
 
 Begleitkeyboard für USB-MIDI-Keyboards wie das M-Audio Axiom 61. Zwei Fassungen mit derselben Oberfläche:
 
 - **Windows-Programm** (`native/`, .NET 10): liest MIDI direkt und gibt den Ton über WASAPI exklusiv oder ASIO aus. Für niedrige Verzögerung gedacht, das ist die Hauptfassung.
-- **Browser-Fassung** (`KeyboardPerfekt.html`): läuft ohne Installation in Chrome und Edge, verzögert aber deutlich mehr.
+- **Browser-Fassung** (`KeyboardPerfect.html`): läuft ohne Installation in Chrome und Edge, verzögert aber deutlich mehr.
 
 ## Entwickeln
 
     npm install
-    npm run native   # Oberfläche bauen und native/publish/KeyboardPerfekt.exe erzeugen (.NET SDK 10)
+    npm run native   # Oberfläche bauen und native/publish/KeyboardPerfect.exe erzeugen (.NET SDK 10)
     npm start        # Browser-Fassung auf http://localhost:5173
-    npm run build    # dist/KeyboardPerfekt.html
+    npm run build    # dist/KeyboardPerfect.html
     npm test         # Akkorderkennung, Styles, Ablauf
     npm run check    # Typprüfung
 
-`KeyboardPerfekt --ohne-fenster` startet nur den Dienst und liest MIDI-Meldungen als Hex-Zeilen von der Standardeingabe; so läuft das Programm für Tests auch unter Linux (ohne Ton, mit `KP_AUFNAHME=datei.f32` als Mitschnitt).
+`KeyboardPerfect --ohne-fenster` startet nur den Dienst und liest MIDI-Meldungen als Hex-Zeilen von der Standardeingabe; so läuft das Programm für Tests auch unter Linux (ohne Ton, mit `KP_AUFNAHME=datei.f32` als Mitschnitt).
 
 ## Aufbau
 

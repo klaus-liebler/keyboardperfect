@@ -2,7 +2,7 @@
 // "check <styles.json>" gibt das Protokoll aus; "levels <styles.json> <sf2>" misst Lautstärke und Rechenzeit.
 using System.Diagnostics;
 using System.Text.Json;
-using KeyboardPerfekt.Engine;
+using KeyboardPerfect.Engine;
 
 var styles = JsonSerializer.Deserialize<List<Style>>(File.ReadAllText(args[1]), Style.Json)!;
 const int Rate = 48000;

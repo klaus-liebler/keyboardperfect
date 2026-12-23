@@ -2,7 +2,7 @@
 interface Own { id: string; file: string; data: Uint8Array }
 
 const open = () => new Promise<IDBDatabase>((ok, fail) => {
-  const r = indexedDB.open('keyboardperfekt', 1);
+  const r = indexedDB.open('keyboardperfect', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('styles', { keyPath: 'id' });
   r.onsuccess = () => ok(r.result);
   r.onerror = () => fail(r.error);

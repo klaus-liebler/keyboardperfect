@@ -1,6 +1,6 @@
 using MeltySynth;
 
-namespace KeyboardPerfekt.Engine;
+namespace KeyboardPerfect.Engine;
 
 /// <summary>Klangerzeugung mit MeltySynth. Ein zweiter Synthesizer spielt den eigenen Klangsatz des Nutzers.</summary>
 public sealed class Sampler(int sampleRate) : ISynth

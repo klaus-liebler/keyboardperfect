@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-namespace KeyboardPerfekt.Engine;
+namespace KeyboardPerfect.Engine;
 
 public interface ISynth
 {

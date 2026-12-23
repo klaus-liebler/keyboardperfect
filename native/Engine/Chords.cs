@@ -1,4 +1,4 @@
-namespace KeyboardPerfekt.Engine;
+namespace KeyboardPerfect.Engine;
 
 /// <summary>Grundton und Basston als Tonklasse 0..11 (C = 0), Akkordtyp als Kürzel.</summary>
 public sealed record Chord(int Root, string Quality, int Bass);

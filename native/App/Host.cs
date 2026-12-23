@@ -1,10 +1,10 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using KeyboardPerfekt.Engine;
+using KeyboardPerfect.Engine;
 using MeltySynth;
 
-namespace KeyboardPerfekt;
+namespace KeyboardPerfect;
 
 /// <summary>Verbindet MIDI, Spiel-Engine, Tonausgabe und Oberfläche.</summary>
 public sealed class Host : IDisposable

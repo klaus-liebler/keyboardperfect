@@ -95,7 +95,7 @@ const midiText = h('span', {}, 'Kein Keyboard');
 const mapBtn = h('button', { onclick: () => toggleMapping() }, 'Tasten zuordnen');
 const latencyBtn = h('button', { class: 'chip', hidden: !NATIVE, title: 'Tonausgabe einstellen', onclick: () => openSettings() }, 'Ton startet …');
 const header = h('header', {},
-  h('div', { class: 'brand' }, 'KeyboardPerfekt'),
+  h('div', { class: 'brand' }, 'KeyboardPerfect'),
   h('div', { class: 'modes' }, ...modeBtns),
   h('button', { class: 'chip', title: 'MIDI-Eingang wählen', onclick: () => openSettings() }, midiDot, midiText),
   latencyBtn,
@@ -523,7 +523,7 @@ audio.onError = showNotice;
 const startMsg = h('p', { role: 'status' }, 'Keyboard per USB anschließen und loslegen. Der Browser fragt danach einmal, ob er MIDI-Geräte nutzen darf.');
 const startBtn = h('button', { onclick: () => boot() }, 'Starten');
 if (NATIVE) text(startMsg, 'Klänge werden geladen.');
-app.append(h('main', { class: 'start' }, h('h1', {}, 'KeyboardPerfekt'), startMsg, startBtn));
+app.append(h('main', { class: 'start' }, h('h1', {}, 'KeyboardPerfect'), startMsg, startBtn));
 document.body.append(dialog);
 
 async function boot() {

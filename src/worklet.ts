@@ -83,4 +83,4 @@ class KeyboardProcessor extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor('keyboardperfekt', KeyboardProcessor);
+registerProcessor('keyboardperfect', KeyboardProcessor);
