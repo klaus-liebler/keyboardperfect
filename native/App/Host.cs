@@ -29,6 +29,8 @@ public sealed class Host : IDisposable
     volatile HashSet<string> claimed = [];
     volatile bool capture;
     volatile bool started;
+    volatile LatencyProbe.KeyTest? keyTest;
+    volatile bool measuring;
 
     public Host(SoundFont font, List<Style> styles, Action<string> send)
     {
@@ -56,6 +58,11 @@ public sealed class Host : IDisposable
 
     public void OnMidi(int status, int a, int b)
     {
+        if (measuring)
+        {
+            if ((status & 0xf0) == 0x90 && b > 0) keyTest?.Hit();
+            return;
+        }
         // Noten und Regler sofort spielen; zugeordnete Tasten und alles beim Anlernen wertet die Oberfläche aus
         var release = (status & 0xf0) == 0x80 || (status & 0xf0) == 0x90 && b == 0;
         var own = capture && !release || claimed.Count > 0 && SourceId(status, a) is { } id && claimed.Contains(id);
@@ -145,6 +152,39 @@ public sealed class Host : IDisposable
         Send(new { t = "audio", info = o.Info, config, dropouts = o.Dropouts, devices = AudioOutput.Devices(), asio = AudioOutput.AsioDrivers() });
     }
 
+    /// <summary>Beide Ausgabearten nacheinander mit Tastenanschlägen durchmessen</summary>
+    void MeasureKeys()
+    {
+        output?.Dispose();
+        output = null;
+        measuring = true;
+        try
+        {
+            AudioConfig[] tests = config.Driver == "asio" ? [config, new("shared")] : [new("exclusive", config.Device), new("shared", config.Device)];
+            for (var i = 0; i < tests.Length && measuring; i++)
+            {
+                var step = i;
+                void Tell(int hits) => Send(new { t = "measure", phase = "hit", step, steps = tests.Length, hits, of = LatencyProbe.KeyTest.Strikes });
+                var test = new LatencyProbe.KeyTest(tests[i], Tell);
+                Tell(0);
+                keyTest = test;
+                var result = test.Run();
+                keyTest = null;
+                if (result == null) break;
+                try { File.AppendAllText(Path.Combine(Win.Data, "messungen.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {result}{Environment.NewLine}"); } catch (IOException) { }
+                Send(new { t = "measure", phase = "result", result });
+            }
+        }
+        catch (Exception e) { Error($"Messung nicht möglich: {e.Message}"); }
+        finally
+        {
+            keyTest = null;
+            measuring = false;
+            Send(new { t = "measure", phase = "end" });
+            OpenAudio();
+        }
+    }
+
     // Knackt es dauerhaft, den Puffer selbst eine Stufe vergrößern, statt den Nutzer suchen zu lassen
     void CheckDropouts()
     {
@@ -194,6 +234,8 @@ public sealed class Host : IDisposable
             case "master": SetMaster(m["value"]!.GetValue<double>()); break;
             case "claims": SetClaims(m["ids"]!); break;
             case "capture": capture = m["on"]!.GetValue<bool>(); break;
+            case "measure": audioWork.Add(MeasureKeys); break;
+            case "measureStop": measuring = false; keyTest?.Abort(); break;
             case "input": Input.Select(m["name"]!.GetValue<string>()); break;
             case "audio":
                 var c = m["config"]!.Deserialize<AudioConfig>(Style.Json)!;
@@ -225,7 +267,12 @@ public sealed class Host : IDisposable
     }
 
     /// <summary>Alle Tasten loslassen, wenn das Fenster zugeht</summary>
-    public void Silence() => commands.Enqueue(p => p.Action("panic"));
+    public void Silence()
+    {
+        measuring = false;
+        keyTest?.Abort();
+        commands.Enqueue(p => p.Action("panic"));
+    }
 
     public void Dispose()
     {

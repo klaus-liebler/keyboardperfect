@@ -13,6 +13,8 @@ export interface AudioReport {
   asio: string[];
 }
 export interface Inputs { all: string[]; used: string[]; error: string }
+export interface KeyResult { driver: string; deviceName: string; shownMs: number; used: number; of: number; totalMs: number; minMs: number; maxMs: number; hitToMidiMs: number; midiToToneMs: number }
+export type Measure = { phase: 'hit'; step: number; steps: number; hits: number; of: number } | { phase: 'result'; result: KeyResult } | { phase: 'end' };
 export const AUDIO_DEFAULT: AudioConfig = { driver: 'exclusive', device: '', bufferMs: 0, auto: true };
 
 export class NativeHost {
@@ -24,6 +26,7 @@ export class NativeHost {
   onError: (msg: string) => void = () => {};
   onAudio: (r: AudioReport) => void = () => {};
   onInputs: (i: Inputs) => void = () => {};
+  onMeasure: (m: Measure) => void = () => {};
   /** Meldung vom Keyboard. Nicht zugeordnete Noten und Regler hat das Programm da schon gespielt. */
   onMidi: (d: number[]) => void = () => {};
 
@@ -38,6 +41,7 @@ export class NativeHost {
         else if (m.t === 'midi') this.onMidi(m.data);
         else if (m.t === 'audio') this.onAudio(this.report = m);
         else if (m.t === 'dropouts') { if (this.report) this.onAudio(this.report = { ...this.report, dropouts: m.count }); }
+        else if (m.t === 'measure') this.onMeasure(m);
         else if (m.t === 'inputs') this.onInputs(this.inputs = m);
         else if (m.t === 'error') this.onError(m.message);
         else if (m.t === 'font') { if (m.ok) this.font?.ok(); else this.font?.fail(new Error(m.error)); }
@@ -60,5 +64,7 @@ export class NativeHost {
   /** Beim Anlernen nichts spielen */
   capture(on: boolean) { this.post({ t: 'capture', on }); }
   input(name: string) { this.post({ t: 'input', name }); }
+  measure() { this.post({ t: 'measure' }); }
+  measureStop() { this.post({ t: 'measureStop' }); }
   audio(config: AudioConfig) { this.post({ t: 'audio', config }); }
 }

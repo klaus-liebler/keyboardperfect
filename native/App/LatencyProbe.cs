@@ -52,23 +52,116 @@ public static class LatencyProbe
             // Klick in den 280 ms nach dem Schreiben suchen
             var from = Array.FindIndex(stamps, s => s >= t);
             if (from < 0) continue;
-            var n = Math.Min((int)(0.28 * micRate), samples.Length - from - template.Length);
-            double best = 0, sum = 0;
-            var at = 0;
-            for (var i = 0; i < n; i++)
-            {
-                double c = 0;
-                for (var j = 0; j < template.Length; j++) c += samples[from + i + j] * template[j];
-                sum += c * c;
-                if (Math.Abs(c) > best) { best = Math.Abs(c); at = i; }
-            }
-            if (n > 0 && best > 6 * Math.Sqrt(sum / n)) found.Add((stamps[from + at] - t) * 1000);
+            if (Find(samples, from, template, (int)(0.28 * micRate)) is { } at) found.Add((stamps[at] - t) * 1000);
         }
         found.Sort();
         var head = $"{config.Driver} {config.BufferMs} ms: {o.Info.Driver}, {o.Info.DeviceName}, Puffer {1000.0 * o.Info.BufferFrames / rate:F2} ms, gerechnet {o.Info.LatencyMs} ms, längster Abstand {worst:F1} ms, Mikrofon {mic.Name}";
         return found.Count < Clicks / 2
             ? $"{head}: nur {found.Count} von {times.Count} Klicks erkannt, keine Aussage. {o.Info.Note}"
             : $"{head}: GEMESSEN Mitte {found[found.Count / 2]:F1} ms (von {found[0]:F1} bis {found[^1]:F1}, {found.Count} von {times.Count} Klicks). {o.Info.Note}";
+    }
+
+    /// <summary>
+    /// Misst vom hörbaren Aufschlag der Taste bis zum Ton. Aufschlag und Ton kommen beide über das Mikrofon,
+    /// dessen eigene Verzögerung fällt deshalb heraus.
+    /// </summary>
+    public sealed class KeyTest(AudioConfig config, Action<int> progress)
+    {
+        public const int Strikes = 8;
+        readonly List<double> midi = [];
+        int pending;
+        readonly ManualResetEventSlim done = new();
+        volatile bool aborted;
+
+        /// <summary>Aus dem MIDI-Rückruf: Taste angeschlagen</summary>
+        public void Hit()
+        {
+            var t = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+            lock (midi)
+            {
+                if (midi.Count >= Strikes || midi.Count > 0 && t - midi[^1] < 0.6) return;
+                midi.Add(t);
+                Volatile.Write(ref pending, 1);
+                progress(midi.Count);
+                if (midi.Count == Strikes) done.Set();
+            }
+        }
+
+        public void Abort() { aborted = true; done.Set(); }
+
+        public KeyResult? Run()
+        {
+            using var mic = new Microphone();
+            using var o = AudioOutput.Open(config);
+            var click = Click(o.Info.SampleRate);
+            var at = click.Length;
+            o.Start((l, r) =>
+            {
+                l.Clear();
+                if (Interlocked.Exchange(ref pending, 0) == 1) at = 0;
+                for (var i = 0; i < l.Length && at < click.Length; i++) l[i] = click[at++];
+                l.CopyTo(r);
+            });
+            if (!done.Wait(60_000)) return null;
+            Thread.Sleep(500);
+            var (samples, stamps, rate) = mic.Stop();
+            return aborted ? null : Evaluate(config, o.Info, samples, stamps, rate);
+        }
+
+        KeyResult Evaluate(AudioConfig c, AudioInfo info, float[] s, double[] stamps, int rate)
+        {
+            var template = Click(rate);
+            List<double> total = [], toMidi = [], toTone = [];
+            var ms = rate / 1000;
+            foreach (var t in midi)
+            {
+                var from = Array.FindIndex(stamps, x => x >= t);
+                if (from < 0 || Find(s, from, template, (int)(0.4 * rate)) is not { } tone) continue;
+                // Aufschlag: lautestes Geräusch vor dem Ton, davon der Beginn
+                var lo = Math.Max(0, Math.Max(from - 100 * ms, tone - 400 * ms));
+                var n = (tone - ms - lo) / ms;
+                if (n < 10) continue;
+                var e = new double[n];
+                for (var i = 0; i < n; i++)
+                {
+                    // Differenz statt Rohsignal: unterdrückt Brummen und Trittschall
+                    double sum = 0;
+                    for (var j = Math.Max(1, lo + i * ms); j < lo + (i + 1) * ms; j++) { var d = s[j] - s[j - 1]; sum += d * d; }
+                    e[i] = sum;
+                }
+                var noise = e.Order().ElementAt(n / 4);
+                var peak = e.Max();
+                if (peak < 20 * noise) continue;
+                var hit = lo + Array.FindIndex(e, x => x > Math.Max(peak * 0.1, 6 * noise)) * ms;
+                total.Add((stamps[tone] - stamps[hit]) * 1000);
+                toMidi.Add((t - stamps[hit]) * 1000);
+                toTone.Add((stamps[tone] - t) * 1000);
+            }
+            static double Mid(List<double> v) => v.Count == 0 ? 0 : Math.Round(v.Order().ElementAt(v.Count / 2), 1);
+            return new(info.Driver, info.DeviceName, info.LatencyMs, total.Count, Strikes, Mid(total),
+                total.Count == 0 ? 0 : Math.Round(total.Min(), 1), total.Count == 0 ? 0 : Math.Round(total.Max(), 1), Mid(toMidi), Mid(toTone));
+        }
+    }
+
+    /// <param name="TotalMs">Vom Aufschlag der Taste bis zum Ton, beides am Mikrofon</param>
+    /// <param name="HitToMidiMs">Vom Aufschlag am Mikrofon bis zum MIDI-Eingang; um die Mikrofonverzögerung zu klein</param>
+    /// <param name="MidiToToneMs">Vom MIDI-Eingang bis zum Ton am Mikrofon; um die Mikrofonverzögerung zu groß</param>
+    public sealed record KeyResult(string Driver, string DeviceName, double ShownMs, int Used, int Of, double TotalMs, double MinMs, double MaxMs, double HitToMidiMs, double MidiToToneMs);
+
+    /// Stelle, an der der Klick in den nächsten `length` Samples beginnt; null, wenn er sich nicht klar abhebt
+    static int? Find(float[] samples, int from, float[] template, int length)
+    {
+        var n = Math.Min(length, samples.Length - from - template.Length);
+        double best = 0, sum = 0;
+        var at = 0;
+        for (var i = 0; i < n; i++)
+        {
+            double c = 0;
+            for (var j = 0; j < template.Length; j++) c += samples[from + i + j] * template[j];
+            sum += c * c;
+            if (Math.Abs(c) > best) { best = Math.Abs(c); at = i; }
+        }
+        return n > 0 && best > 6 * Math.Sqrt(sum / n) ? from + at : null;
     }
 
     static float[] Click(int rate) => [.. Enumerable.Range(0, rate * 4 / 1000).Select(i =>
