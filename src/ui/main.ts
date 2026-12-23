@@ -1,0 +1,428 @@
+import { AudioHost, asset } from './audio.ts';
+import { Controls, DEFAULT_BINDINGS, isFader, sourceLabel, type Bindings, type Target } from './controls.ts';
+import { CATEGORIES, readPresets, type Preset } from './soundfont.ts';
+import { DEFAULTS, type Action, type EngineState, type MixId, type Settings, type Voice } from '../engine/engine.ts';
+import { STYLES } from '../engine/styles.ts';
+import { noteName } from '../engine/chords.ts';
+
+/* ---------- Gespeicherte Einstellungen ---------- */
+
+const read = <T,>(k: string, d: T): T => { try { return JSON.parse(localStorage.getItem('kp.' + k)!) ?? d; } catch { return d; } };
+const write = (k: string, v: unknown) => { try { localStorage.setItem('kp.' + k, JSON.stringify(v)); } catch { /* Speicher gesperrt: läuft ohne Merken weiter */ } };
+
+const saved = read<Partial<Settings>>('settings', {});
+// Eigene Klangsätze werden nicht gespeichert: auf den mitgelieferten zurückfallen
+for (const h of ['right', 'left'] as const) if (saved[h]?.font) saved[h] = DEFAULTS[h];
+
+let settings: Settings = { ...DEFAULTS, ...saved, mix: { ...DEFAULTS.mix, ...saved.mix } };
+let master = read('master', 100);
+let latency = read<'interactive' | 'balanced' | 0>('latency', 'interactive');
+let inputId = read<string>('input', '');
+let engine: EngineState | null = null;
+let presets: Preset[] = [];
+let access: MIDIAccess | null = null;
+let midiError = '';
+let mapping = false;
+let splitArmed = false;
+const audio = new AudioHost();
+const controls = new Controls(read<Bindings>('bindings', DEFAULT_BINDINGS));
+
+/* ---------- Kleine DOM-Hilfe ---------- */
+
+type Attrs = Record<string, any>;
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...kids: Array<Node | string | null>): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, k.startsWith('aria-') ? 'true' : '');
+    else if (v !== false && v != null) el.setAttribute(k, String(v));
+  }
+  el.append(...kids.filter((x): x is Node | string => x !== null));
+  return el;
+}
+const app = document.getElementById('app')!;
+const text = (el: Element, t: string) => { if (el.textContent !== t) el.textContent = t; };
+
+/* ---------- Bedienung ---------- */
+
+const set = (patch: object) => audio.set(patch);
+
+/** Klick auf eine Funktion: ausführen oder im Zuordnen-Modus anlernen */
+function trigger(t: Target) {
+  if (mapping) { controls.cancel(); controls.learning = t; renderLearn(); return; }
+  if (!isFader(t)) audio.action(t as Action);
+}
+/** Große Tasten reagieren schon beim Drücken, nicht erst beim Loslassen. */
+const press = (t: Target): Attrs => ({
+  'data-target': t,
+  onpointerdown: (e: PointerEvent) => { if (e.button === 0) trigger(t); },
+  onkeydown: (e: KeyboardEvent) => { if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); e.stopPropagation(); if (!e.repeat) trigger(t); } },
+});
+
+controls.onAction = (a) => audio.action(a);
+controls.onFader = (t, v) => setFader(t, v);
+controls.onLearned = () => { write('bindings', controls.bindings); renderLearn(); };
+
+function setFader(t: Target, v: number) {
+  if (t === 'master') { master = v; write('master', v); audio.master(masterGain()); }
+  else { const id = t.slice(4) as MixId; settings = { ...settings, mix: { ...settings.mix, [id]: v } }; set({ mix: { [id]: v } }); }
+  const f = faders.get(t);
+  if (f) { f.input.value = String(v); text(f.out, String(v)); }
+}
+const masterGain = () => (master / 100) ** 2;
+
+/* ---------- Kopfzeile ---------- */
+
+const MODES: Array<[Action, string]> = [['mode1', 'Ein Instrument'], ['mode2', 'Zwei Hände'], ['mode3', 'Begleitautomatik']];
+const modeBtns = MODES.map(([a, label]) => h('button', press(a), label));
+const midiDot = h('span', { class: 'dot' });
+const midiText = h('span', {}, 'Kein Keyboard');
+const mapBtn = h('button', { onclick: () => toggleMapping() }, 'Tasten zuordnen');
+const header = h('header', {},
+  h('div', { class: 'brand' }, 'KeyboardPerfekt'),
+  h('div', { class: 'modes' }, ...modeBtns),
+  h('button', { class: 'chip', title: 'MIDI-Eingang wählen', onclick: () => openSettings() }, midiDot, midiText),
+  mapBtn,
+  h('button', { onclick: () => openSettings() }, 'Einstellungen'),
+);
+
+const learnText = h('span');
+const learnClear = h('button', { onclick: () => { const t = controls.learning; if (t) { controls.clear(t); controls.cancel(); renderLearn(); } } }, 'Zuordnung löschen');
+const learnBar = h('div', { class: 'learnbar', role: 'status', hidden: true }, learnText, h('div', { class: 'row' }, learnClear,
+  h('button', { onclick: () => { controls.bindings = { ...DEFAULT_BINDINGS }; controls.cancel(); controls.onLearned(); } }, 'Werkseinstellung'),
+  h('button', { onclick: () => toggleMapping() }, 'Fertig')));
+const notice = h('div', { class: 'notice', role: 'alert', hidden: true });
+
+function toggleMapping() { mapping = !mapping; controls.cancel(); renderLearn(); }
+
+function renderLearn() {
+  app.classList.toggle('learnmode', mapping);
+  learnBar.hidden = !mapping;
+  text(mapBtn, mapping ? 'Zuordnen beenden' : 'Tasten zuordnen');
+  const t = controls.learning;
+  learnClear.hidden = !t;
+  text(learnText, t
+    ? isFader(t) ? 'Bewege jetzt den Regler oder das Schwellerpedal am Keyboard.' : 'Drücke jetzt kurz die Zusatztaste, das Pad, den Fußschalter oder eine PC-Taste.'
+    : 'Tippe auf einen gestrichelten Button oder Regler, dem du eine Taste geben willst.');
+  for (const el of document.querySelectorAll<HTMLElement>('[data-target]')) {
+    const target = el.dataset.target as Target;
+    el.classList.toggle('armed', target === t);
+    const src = el.querySelector('.src');
+    if (src) text(src, controls.sourcesFor(target).map(sourceLabel).slice(0, 3).join(', '));
+  }
+}
+
+function showNotice(msg: string) { notice.hidden = !msg; text(notice, msg); }
+
+/* ---------- Stimmen ---------- */
+
+function voicePanel(hand: 'right' | 'left') {
+  const right = hand === 'right';
+  const title = h('h2');
+  const name = h('button', { class: 'name', onclick: () => openPicker(hand) });
+  const oct = h('output');
+  const key = right ? 'octaveRight' : 'octaveLeft';
+  const step = (d: number) => () => set({ [key]: Math.max(-3, Math.min(3, settings[key] + d)) });
+  const extra = right
+    ? h('div', { class: 'row' }, 'Stimmen', h('div', { class: 'seg' }, ...[1, 2, 3, 4].map((n) => h('button', { 'data-harm': n, title: n === 1 ? 'Wie gespielt' : `Melodie mit ${n - 1} Harmoniestimme(n)`, onclick: () => set({ harmony: n }) }, String(n)))))
+    : h('div', { class: 'row' }, 'Split', h('button', { class: 'splitbtn', onclick: () => { splitArmed = !splitArmed; render(); } }));
+  const el = h('section', { class: `panel voice ${right ? 'r' : 'l'}` }, title, name,
+    h('div', { class: 'row' }, 'Oktave',
+      h('button', { class: 'step', 'aria-label': 'Oktave tiefer', onclick: step(-1) }, '−'), oct,
+      h('button', { class: 'step', 'aria-label': 'Oktave höher', onclick: step(1) }, '+')), extra);
+  return { el, title, name, oct, extra };
+}
+const vRight = voicePanel('right');
+const vLeft = voicePanel('left');
+
+/* ---------- Anzeige ---------- */
+
+const styleSel = h('select', { 'aria-label': 'Style', onchange: () => { set({ styleId: styleSel.value }); styleSel.blur(); } }, ...STYLES.map((s) => h('option', { value: s.id }, s.name)));
+const chordEl = h('strong', { 'aria-live': 'off' });
+const sectionEl = h('span');
+const beatsEl = h('div', { class: 'beats' });
+const tempoOut = h('output');
+const accDisplay = h('section', { class: 'panel display' },
+  h('div', { class: 'stylepick' }, h('button', { 'aria-label': 'Voriger Style', ...press('stylePrev') }, '‹'), styleSel, h('button', { 'aria-label': 'Nächster Style', ...press('styleNext') }, '›')),
+  h('div', { class: 'chord' }, chordEl, h('div', {}, sectionEl, beatsEl)),
+  h('div', { class: 'row tempo' }, 'Tempo', h('button', { class: 'step', 'aria-label': 'Langsamer', ...press('tempoDown') }, '−'), tempoOut, h('button', { class: 'step', 'aria-label': 'Schneller', ...press('tempoUp') }, '+'), h('button', press('tap'), 'Tap'), ));
+const soloName = h('div', { class: 'big-name' });
+const soloDisplay = h('section', { class: 'panel display' }, h('div', { class: 'row' }, 'Es klingt'), soloName, h('div', { class: 'row' }));
+
+/* ---------- Begleittasten ---------- */
+
+const ARR: Array<[Action, string, string]> = [
+  ['intro', 'Intro', ''], ['varA', 'A', ''], ['varB', 'B', ''], ['varC', 'C', ''], ['fill1', 'Fill 1', ''], ['fill2', 'Fill 2', ''],
+  ['break', 'Break', ''], ['outro', 'Outro', 'end'], ['sync', 'Sync-Start', 'sync'], ['startstop', 'Start', 'go'],
+];
+const arrBtns = new Map(ARR.map(([a, label, cls]) => [a, h('button', { class: cls, ...press(a) }, h('span', {}, label), h('span', { class: 'src' }))]));
+const arrEl = h('section', { class: 'arr', 'aria-label': 'Begleitung steuern' }, ...arrBtns.values());
+
+/* ---------- Mischpult ---------- */
+
+const FADERS: Array<[Target, string]> = [
+  ['mix:right', 'Rechts'], ['mix:left', 'Links'], ['mix:drums', 'Schlagzeug'], ['mix:perc', 'Percussion'], ['mix:bass', 'Bass'],
+  ['mix:ch1', 'Akkorde 1'], ['mix:ch2', 'Akkorde 2'], ['mix:pad', 'Fläche'], ['mix:phr', 'Figur'], ['master', 'Gesamt'],
+];
+const faders = new Map(FADERS.map(([t, label]) => {
+  const v = t === 'master' ? master : settings.mix[t.slice(4) as MixId];
+  const input = h('input', { type: 'range', min: 0, max: 127, value: v, oninput: () => { if (!mapping) setFader(t, Number(input.value)); } });
+  const out = h('output', {}, String(v));
+  const el = h('label', { 'data-target': t, onpointerdown: (e: Event) => { if (mapping) { e.preventDefault(); trigger(t); } } }, h('span', {}, label, out), input, h('span', { class: 'src' }));
+  return [t, { el, input, out }];
+}));
+const mixEl = h('section', { class: 'panel mix', 'aria-label': 'Lautstärken' }, ...[...faders.values()].map((f) => f.el));
+
+/* ---------- Klaviatur ---------- */
+
+const LOW = 36, HIGH = 96;
+const isBlack = (n: number) => [1, 3, 6, 8, 10].includes(n % 12);
+const zoneL = h('div', { class: 'l' });
+const zoneR = h('div', { class: 'r' });
+const kb = h('div', { class: 'kb', 'aria-label': 'Bildschirmklaviatur' });
+const keyEls = new Map<number, HTMLElement>();
+const whites = Array.from({ length: HIGH - LOW + 1 }, (_, i) => LOW + i).filter((n) => !isBlack(n));
+const W = 100 / whites.length;
+const keyLeft = (n: number) => { const w = whites.filter((x) => x < n).length * W; return isBlack(n) ? w - W * 0.3 : w; };
+for (let n = LOW; n <= HIGH; n++) {
+  const el = h('div', { class: isBlack(n) ? 'b' : 'w', 'data-key': n, style: `left:${keyLeft(n)}%;width:${isBlack(n) ? W * 0.6 : W}%` },
+    n % 12 === 0 ? h('span', {}, `C${n / 12 - 1}`) : null);
+  keyEls.set(n, el);
+  kb.append(el);
+}
+const pointers = new Map<number, number>();
+const keyAt = (e: PointerEvent) => Number((document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-key]') as HTMLElement | null)?.dataset.key) || 0;
+kb.addEventListener('pointerdown', (e) => { kb.setPointerCapture(e.pointerId); slide(e); });
+kb.addEventListener('pointermove', (e) => { if (pointers.has(e.pointerId)) slide(e, true); });
+function slide(e: PointerEvent, moving = false) {
+  const k = keyAt(e), old = pointers.get(e.pointerId);
+  if (k === old || (moving && !k)) return;
+  if (old) onMidi([0x80, old, 0]);
+  pointers.set(e.pointerId, k);
+  if (k) onMidi([0x90, k, 92]);
+}
+const lift = (e: PointerEvent) => { const k = pointers.get(e.pointerId); if (k) onMidi([0x80, k, 0]); pointers.delete(e.pointerId); };
+kb.addEventListener('pointerup', lift);
+kb.addEventListener('pointercancel', lift);
+
+/* ---------- MIDI-Eingang ---------- */
+
+function onMidi(d: number[]) {
+  const type = d[0] & 0xf0;
+  const noteOn = type === 0x90 && d[2] > 0;
+  if (splitArmed && noteOn && (d[0] & 15) !== 9) { splitArmed = false; set({ split: d[1] }); render(); return; }
+  if (controls.midi(d)) return;
+  if (type === 0x90 || type === 0x80) {
+    if ((d[0] & 15) !== 9) {
+      const el = keyEls.get(d[1]);
+      el?.classList.toggle('down', noteOn);
+      if (noteOn) { const l = settings.mode > 1 && d[1] < settings.split; el?.classList.toggle('l', l); el?.classList.toggle('r', !l); }
+    }
+  }
+  audio.midi(d);
+}
+
+let hitTimer = 0;
+function bindInputs() {
+  if (!access) return;
+  const all = [...access.inputs.values()];
+  const names: string[] = [];
+  for (const i of all) {
+    const use = !inputId || i.id === inputId;
+    if (use) {
+      names.push(i.name ?? 'MIDI-Gerät');
+      i.onmidimessage = (e) => {
+        if (!e.data || e.data[0] >= 0xf8) return;
+        midiDot.classList.add('hit');
+        clearTimeout(hitTimer);
+        hitTimer = window.setTimeout(() => midiDot.classList.remove('hit'), 120);
+        onMidi([...e.data]);
+      };
+      i.open().catch(() => showNotice(`„${i.name}“ lässt sich nicht öffnen. Meist hält ein anderes Musikprogramm das Keyboard belegt: dort schließen, dann das USB-Kabel neu stecken.`));
+    } else i.onmidimessage = null;
+  }
+  midiDot.classList.toggle('on', names.length > 0);
+  text(midiText, midiError || (names.length ? names.join(', ') : 'Kein Keyboard gefunden'));
+}
+
+async function startMidi() {
+  if (!navigator.requestMIDIAccess) midiError = 'Browser ohne MIDI: Chrome oder Edge nutzen';
+  else {
+    try {
+      // SysEx ist nötig, um MMC-Transporttasten zu empfangen; ohne Freigabe geht alles andere trotzdem
+      access = await navigator.requestMIDIAccess({ sysex: true }).catch(() => navigator.requestMIDIAccess());
+      access.onstatechange = () => bindInputs();
+    } catch { midiError = 'MIDI-Zugriff nicht erlaubt'; }
+  }
+  if (access) bindInputs(); else text(midiText, midiError);
+}
+
+addEventListener('keydown', (e) => {
+  if (!engine || e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  const el = e.target as HTMLElement;
+  if (el.matches('select') || (el.matches('input[type=range]') && e.code.startsWith('Arrow') && !controls.learning)) return;
+  if (el.matches('button') && (e.code === 'Space' || e.code === 'Enter') && !controls.learning) return;
+  if (e.repeat && !e.code.startsWith('Arrow')) { e.preventDefault(); return; }
+  if (controls.key(e.code)) e.preventDefault();
+});
+// Nach einem Mausklick soll die Leertaste wieder Start/Stopp sein, nicht den Button wiederholen
+addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b && e.detail > 0 && !b.closest('dialog')) b.blur(); });
+
+/* ---------- Dialoge ---------- */
+
+const dialog = h('dialog', { onclick: (e: Event) => { if (e.target === dialog) dialog.close(); } });
+const dhead = (title: string) => h('div', { class: 'dhead' }, h('h2', {}, title), h('button', { onclick: () => dialog.close() }, 'Schließen'));
+
+const presetName = (v: Voice) => presets.find((p) => p.font === v.font && p.bank === v.bank && p.program === v.program)?.name ?? `Klang ${v.program + 1}`;
+
+function openPicker(hand: 'right' | 'left') {
+  let cat = Math.floor(settings[hand].program / 8);
+  let font = settings[hand].font;
+  const list = h('div', { class: 'presets', style: `--c:var(--${hand})` });
+  const cats = h('div', { class: 'cats' });
+  const hasOwn = presets.some((p) => p.font === 1);
+  const draw = () => {
+    cats.replaceChildren(
+      ...(hasOwn ? [h('button', { 'aria-pressed': font === 1, onclick: () => { font = 1; draw(); } }, 'Eigener Klangsatz')] : []),
+      ...CATEGORIES.map((c, i) => h('button', { 'aria-pressed': font === 0 && i === cat, onclick: () => { font = 0; cat = i; draw(); } }, c)));
+    list.replaceChildren(...presets.filter((p) => p.font === font && p.bank < 120 && (font === 1 || p.program >> 3 === cat)).map((p) => {
+      const cur = settings[hand];
+      return h('button', {
+        'aria-pressed': p.font === cur.font && p.bank === cur.bank && p.program === cur.program,
+        onclick: () => { const v = { font: p.font, bank: p.bank, program: p.program }; settings = { ...settings, [hand]: v }; set({ [hand]: v }); draw(); },
+      }, p.name);
+    }));
+  };
+  draw();
+  dialog.replaceChildren(dhead(settings.mode === 1 ? 'Instrument' : hand === 'right' ? 'Instrument rechte Hand' : 'Instrument linke Hand'), h('div', { class: 'picker' }, cats, list));
+  dialog.showModal();
+}
+
+function openSettings() {
+  const check = (key: 'slashBass' | 'autoFill' | 'leftAudible') => { const c = h('input', { type: 'checkbox', checked: settings[key], 'aria-label': key, onchange: () => set({ [key]: c.checked }) }); return c; };
+  const pick = (val: string, opts: Array<[string, string]>, fn: (v: string) => void) => {
+    const s = h('select', { onchange: () => fn(s.value) }, ...opts.map(([v, l]) => h('option', { value: v, selected: v === val }, l)));
+    return s;
+  };
+  const transpose = h('output', {}, String(settings.transpose));
+  const tr = (d: number) => () => { const v = Math.max(-12, Math.min(12, Number(transpose.textContent) + d)); text(transpose, String(v)); set({ transpose: v }); };
+  const fontMsg = h('small', {}, 'Für andere Instrumente eine .sf2- oder .sf3-Datei laden. Sie bleibt bis zum Schließen der Seite aktiv.');
+  const file = h('input', { type: 'file', accept: '.sf2,.sf3', onchange: () => loadOwnFont(file.files?.[0], fontMsg) });
+  const row = (label: string, ...ctl: Node[]) => [h('div', {}, label), h('div', {}, ...ctl)];
+  dialog.replaceChildren(dhead('Einstellungen'), h('div', { class: 'opts' },
+    ...row('MIDI-Eingang', pick(inputId, [['', 'Alle angeschlossenen Geräte'], ...[...(access?.inputs.values() ?? [])].map((i): [string, string] => [i.id, i.name ?? i.id])], (v) => { inputId = v; write('input', v); bindInputs(); }), h('small', {}, midiError)),
+    ...row('Transponieren', h('div', { class: 'row' }, h('button', { class: 'step', 'aria-label': 'Tiefer', onclick: tr(-1) }, '−'), transpose, h('button', { class: 'step', 'aria-label': 'Höher', onclick: tr(1) }, '+'), 'Halbtöne')),
+    ...row('Akkorde greifen', pick(settings.chordMode, [['multi', 'Ein-Finger und gegriffen'], ['fingered', 'Nur gegriffen (ab 3 Tönen)']], (v) => set({ chordMode: v })),
+      h('small', {}, 'Ein-Finger: Grundton allein = Dur, dazu schwarze Taste direkt links = Moll, weiße Taste direkt links = Septakkord, beide = Mollseptakkord.')),
+    ...row('Bass folgt tiefstem Griffton', check('slashBass')),
+    ...row('Fill-in beim Wechsel A, B, C', check('autoFill')),
+    ...row('Linke Hand zur Begleitung hören', check('leftAudible')),
+    ...row('Eigener Klangsatz', file, fontMsg),
+    ...row('Audio-Puffer', pick(String(latency), [['0', 'Kleinster (schnellste Reaktion)'], ['interactive', 'Normal'], ['balanced', 'Größer (falls es knackt)']], (v) => { latency = v === '0' ? 0 : (v as 'interactive'); write('latency', latency); }),
+      h('small', {}, `Ausgabeverzögerung jetzt etwa ${audio.latencyMs} ms laut Browser. Eine Änderung gilt nach dem Neuladen der Seite.`)),
+    ...row('Hängende Töne', h('button', { onclick: () => audio.action('panic') }, 'Alles stummschalten'))));
+  dialog.showModal();
+}
+
+async function loadOwnFont(f: File | undefined, msg: HTMLElement) {
+  if (!f) return;
+  text(msg, `${f.name} wird geladen …`);
+  try {
+    const data = new Uint8Array(await f.arrayBuffer());
+    const list = readPresets(data, 1);
+    await audio.loadFont(1, data.buffer);
+    presets = [...presets.filter((p) => p.font === 0), ...list];
+    text(msg, `${f.name}: ${list.length} Klänge geladen. Du findest sie in der Instrumentenauswahl unter „Eigener Klangsatz“.`);
+  } catch (e) { text(msg, `${f.name} konnte nicht geladen werden: ${(e as Error).message}`); }
+}
+
+/* ---------- Darstellung ---------- */
+
+const SECTION: Record<string, string> = { intro: 'Intro', A: 'Variation A', B: 'Variation B', C: 'Variation C', fill1: 'Fill 1', fill2: 'Fill 2', break: 'Break', outro: 'Outro' };
+
+function render() {
+  const s = settings;
+  const a = engine!.arranger;
+  modeBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(s.mode === i + 1)));
+  accDisplay.hidden = arrEl.hidden = s.mode !== 3;
+  soloDisplay.hidden = s.mode === 3;
+  vLeft.el.hidden = s.mode === 1;
+  text(vRight.title, s.mode === 1 ? 'Ganze Klaviatur' : s.mode === 2 ? 'Rechte Hand' : 'Rechte Hand: Melodie');
+  text(vLeft.title, s.mode === 3 ? 'Linke Hand: Akkorde' : 'Linke Hand');
+  text(vRight.name, presetName(s.right));
+  text(vLeft.name, presetName(s.left));
+  const sign = (n: number) => (n > 0 ? '+' + n : String(n));
+  text(vRight.oct, sign(s.octaveRight));
+  text(vLeft.oct, sign(s.octaveLeft));
+  vRight.extra.hidden = s.mode !== 3;
+  vRight.extra.querySelectorAll<HTMLElement>('[data-harm]').forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.harm) === s.harmony)));
+  text(vLeft.extra.querySelector('.splitbtn')!, splitArmed ? 'Jetzt Taste drücken …' : `ab ${noteName(s.split)}${Math.floor(s.split / 12) - 1}, ändern`);
+  text(soloName, s.mode === 1 ? presetName(s.right) : `${presetName(s.left)} + ${presetName(s.right)}`);
+
+  if (styleSel.value !== s.styleId) styleSel.value = s.styleId;
+  const style = STYLES.find((x) => x.id === s.styleId)!;
+  text(tempoOut, String(Math.round(s.tempo)));
+  text(chordEl, engine!.chord ?? '–');
+  text(sectionEl, a.playing ? `${SECTION[a.section!]}, Takt ${a.bar + 1} von ${a.bars}` : a.syncStart ? 'Wartet auf Akkord links' : 'Gestoppt');
+  if (beatsEl.childElementCount !== style.beats) beatsEl.replaceChildren(...Array.from({ length: style.beats }, () => h('i')));
+  [...beatsEl.children].forEach((el, i) => el.classList.toggle('on', a.playing && i === a.beat));
+
+  const lit = (id: Action, on: boolean, queued = false) => { const b = arrBtns.get(id)!; b.dataset.on = String(on); b.dataset.queued = String(queued && !on); };
+  lit('intro', a.section === 'intro', a.queued === 'intro');
+  lit('outro', a.section === 'outro', a.queued === 'outro');
+  for (const f of ['fill1', 'fill2', 'break'] as const) lit(f, a.section === f, a.queued === f);
+  for (const v of ['A', 'B', 'C'] as const) lit(`var${v}`, a.section === v || (!a.playing && a.variation === v), a.playing && a.variation === v);
+  lit('sync', a.syncStart);
+  lit('startstop', a.playing);
+  text(arrBtns.get('startstop')!.firstElementChild!, a.playing ? 'Stopp' : 'Start');
+
+  for (const [t, f] of faders) {
+    const id = t.slice(4);
+    f.el.hidden = t !== 'master' && ((s.mode === 1 && id !== 'right') || (s.mode === 2 && id !== 'right' && id !== 'left'));
+    if (t !== 'master') { const v = String(s.mix[id as MixId]); if (f.input.value !== v && document.activeElement !== f.input) f.input.value = v; text(f.out, v); }
+  }
+  mixEl.classList.toggle('few', s.mode !== 3);
+
+  zoneL.hidden = s.mode === 1;
+  const splitPos = s.split <= LOW ? 0 : s.split > HIGH ? 100 : keyLeft(s.split);
+  zoneL.style.width = `${splitPos}%`;
+  text(zoneL, s.mode === 3 ? 'Akkorde' : presetName(s.left));
+  text(zoneR, presetName(s.right));
+}
+
+audio.onState = (s) => {
+  const first = !engine;
+  engine = s;
+  settings = s.settings;
+  write('settings', settings);
+  if (first) app.replaceChildren(header, learnBar, notice, h('div', { class: 'top' }, vLeft.el, accDisplay, soloDisplay, vRight.el), arrEl, mixEl, h('div', { class: 'kbwrap' }, h('div', { class: 'zones' }, zoneL, zoneR), kb));
+  render();
+  if (first) renderLearn();
+};
+
+audio.onError = showNotice;
+
+/* ---------- Start ---------- */
+
+const startMsg = h('p', { role: 'status' }, 'Keyboard per USB anschließen und loslegen. Der Browser fragt danach einmal, ob er MIDI-Geräte nutzen darf.');
+const startBtn = h('button', { onclick: () => boot() }, 'Starten');
+app.append(h('main', { class: 'start' }, h('h1', {}, 'KeyboardPerfekt'), startMsg, startBtn));
+document.body.append(dialog);
+
+async function boot() {
+  startBtn.disabled = true;
+  text(startBtn, 'Klänge laden …');
+  try {
+    await audio.start(settings, masterGain(), latency);
+    const font = await asset('GeneralUser-GS.sf2');
+    presets = readPresets(font, 0);
+    await audio.loadFont(0, font.buffer);
+    void startMidi();
+    navigator.wakeLock?.request('screen').catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) navigator.wakeLock?.request('screen').catch(() => {}); });
+  } catch (e) {
+    text(startMsg, `Start fehlgeschlagen: ${(e as Error).message}`);
+    text(startBtn, 'Nochmal versuchen');
+    startBtn.disabled = false;
+  }
+}
