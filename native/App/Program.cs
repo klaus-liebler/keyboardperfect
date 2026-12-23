@@ -16,6 +16,15 @@ const int FirstPort = 47821;
 var PortFile = Path.Combine(Win.Data, "adresse.txt");
 var showWindow = !args.Contains("--ohne-fenster");
 if (args.Contains("--pruefe-ton")) { CheckAudio(); return 0; }
+// Hörbar: spielt Klicks und nimmt sie mit dem Mikrofon auf
+if (args.Contains("--miss-verzoegerung"))
+{
+    Console.OutputEncoding = Encoding.UTF8;
+    var tests = new List<AudioConfig> { new("exclusive"), new("exclusive", "", 10), new("shared") };
+    tests.AddRange(AudioOutput.AsioDrivers().Select(n => new AudioConfig("asio", n)));
+    foreach (var c in tests) try { Console.WriteLine(LatencyProbe.Measure(c)); } catch (Exception e) { Console.WriteLine($"{c}: {e.Message}"); }
+    return 0;
+}
 try { return Run(); }
 catch (Exception e) { Message(e.ToString()); return 1; }
 
@@ -153,6 +162,7 @@ int Run()
 /// Öffnet jede Ausgabeart mit verschiedenen Puffern je drei Sekunden lang still und schreibt, was das Gerät hergibt
 static void CheckAudio()
 {
+    Console.OutputEncoding = Encoding.UTF8;
     foreach (var d in AudioOutput.Devices()) Console.WriteLine($"Gerät: {d.Name}{(d.Bluetooth ? " (Bluetooth)" : "")}");
     foreach (var n in AudioOutput.AsioDrivers()) Console.WriteLine($"ASIO-Treiber: {n}");
     foreach (var driver in new[] { "exclusive", "shared" })

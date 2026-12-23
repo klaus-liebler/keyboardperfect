@@ -286,6 +286,7 @@ public sealed partial class WasapiOutput : AudioOutput
 
     public override void Dispose()
     {
+        if (stop) return;
         stop = true;
         signal.Set();
         thread?.Join(1500);
