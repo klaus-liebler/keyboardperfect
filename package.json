@@ -1,12 +1,13 @@
 {
   "name": "keyboardperfekt",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "license": "GPL-2.0-or-later",
   "type": "module",
   "scripts": {
     "start": "node tools/build.mjs --serve",
     "build": "node tools/build.mjs --single",
+    "native": "node tools/build.mjs --native && dotnet publish native/App -c Release -r win-x64 -o native/publish",
     "test": "node --test test/*.test.ts",
     "check": "tsc --noEmit",
     "render": "node tools/render.ts"

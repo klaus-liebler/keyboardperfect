@@ -1,6 +1,6 @@
 /**
  * Zusatztasten, Regler, Fußschalter und PC-Tasten -> Funktionen.
- * Jede Quelle hat eine Kennung ("cc:0:20", "note:9:36", "pc:0:3", "mmc:2", "key:Space").
+ * Jede Quelle hat eine Kennung ("cc:0:20", "note:9:36", "pc:0:3", "mmc:2", "rt:250", "sx:F0 …", "key:Space").
  */
 import type { Action, MixId } from '../engine/engine.ts';
 
@@ -31,14 +31,36 @@ export function sourceLabel(id: string): string {
   if (kind === 'mmc') return MMC[Number(a)] ?? `MMC ${a}`;
   if (kind === 'cc') return b === '64' ? 'Haltepedal' : `CC ${b}`;
   if (kind === 'note') return a === '9' ? `Pad ${b}` : `Taste ${b}`;
+  if (kind === 'rt') return REALTIME[Number(a)];
+  if (kind === 'sx') return 'SysEx';
   return `Programm ${Number(b) + 1}`;
+}
+
+const REALTIME: Record<number, string> = { 0xfa: 'MIDI-Start', 0xfb: 'MIDI-Weiter', 0xfc: 'MIDI-Stopp' };
+export const hex = (d: ArrayLike<number>) => Array.from(d, (b) => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
+
+/** Klartext einer MIDI-Meldung für den Monitor */
+export function describe(d: ArrayLike<number>): string {
+  if (d[0] === 0xf0) return d[1] === 0x7f && d[3] === 0x06 ? `Transporttaste ${MMC[d[4]] ?? d[4]} (MMC)` : `SysEx, ${d.length} Bytes`;
+  if (d[0] >= 0xf0) return REALTIME[d[0]] ?? 'Systemmeldung';
+  const note = `${['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'][d[1] % 12]}${Math.floor(d[1] / 12) - 1}`;
+  switch (d[0] & 0xf0) {
+    case 0x90: return d[2] ? `Note ${note} (${d[1]}) an, Anschlag ${d[2]}` : `Note ${note} (${d[1]}) aus`;
+    case 0x80: return `Note ${note} (${d[1]}) aus`;
+    case 0xa0: return `Tastendruck ${note}: ${d[2]}`;
+    case 0xb0: return `Regler CC ${d[1]}: ${d[2]}`;
+    case 0xc0: return `Programmwechsel ${d[1] + 1}`;
+    case 0xd0: return `Tastendruck gesamt: ${d[1]}`;
+    default: return `Tonhöhenrad: ${(d[1] | d[2] << 7) - 8192}`;
+  }
 }
 
 export interface Source { id: string; value: number }
 
 /** Steuerquelle einer MIDI-Meldung; null, wenn sie keine sein kann (z. B. Pitchbend). */
 export function sourceOf(d: ArrayLike<number>): Source | null {
-  if (d[0] === 0xf0) return d[1] === 0x7f && d[3] === 0x06 ? { id: `mmc:${d[4]}`, value: 127 } : null;
+  if (d[0] === 0xf0) return { id: d[1] === 0x7f && d[3] === 0x06 ? `mmc:${d[4]}` : `sx:${hex(d)}`, value: 127 };
+  if (d[0] >= 0xfa && d[0] <= 0xfc) return { id: `rt:${d[0]}`, value: 127 };
   const ch = d[0] & 15;
   switch (d[0] & 0xf0) {
     case 0x90: return { id: `note:${ch}:${d[1]}`, value: d[2] };

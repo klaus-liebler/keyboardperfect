@@ -1,5 +1,6 @@
 import { AudioHost, asset } from './audio.ts';
-import { Controls, DEFAULT_BINDINGS, isFader, sourceLabel, type Bindings, type Target } from './controls.ts';
+import { AUDIO_DEFAULT, NativeHost, type AudioConfig, type AudioReport, type Driver } from './native.ts';
+import { Controls, DEFAULT_BINDINGS, describe, hex, isFader, sourceOf, sourceLabel, type Bindings, type Target } from './controls.ts';
 import { CATEGORIES, readPresets, type Preset } from './soundfont.ts';
 import { DEFAULTS, type Action, type EngineState, type MixId, type Settings, type Voice } from '../engine/engine.ts';
 import { STYLES } from '../engine/styles.ts';
@@ -8,6 +9,9 @@ import { parseYamaha } from '../engine/yamaha.ts';
 import { loadOwnStyles, saveOwnStyle } from './store.ts';
 import type { Style } from '../engine/style.ts';
 import { noteName } from '../engine/chords.ts';
+
+/** Vom Build gesetzt: true im Windows-Programm, false im Browser */
+declare const NATIVE: boolean;
 
 /* ---------- Gespeicherte Einstellungen ---------- */
 
@@ -29,8 +33,14 @@ let access: MIDIAccess | null = null;
 let midiError = '';
 let mapping = false;
 let splitArmed = false;
-const audio = new AudioHost();
+const web = new AudioHost();
+const native = new NativeHost();
+const audio = NATIVE ? native : web;
+let audioConfig: AudioConfig = { ...AUDIO_DEFAULT, ...read<Partial<AudioConfig>>('audio', {}) };
 const controls = new Controls(read<Bindings>('bindings', DEFAULT_BINDINGS));
+
+const claims = () => Object.keys(controls.bindings).filter((id) => /^(cc|note|pc):/.test(id));
+const syncCapture = () => { if (NATIVE) native.capture(!!controls.learning || splitArmed); };
 
 /* ---------- Kleine DOM-Hilfe ---------- */
 
@@ -66,7 +76,7 @@ const press = (t: Target): Attrs => ({
 
 controls.onAction = (a) => audio.action(a);
 controls.onFader = (t, v) => setFader(t, v);
-controls.onLearned = () => { write('bindings', controls.bindings); renderLearn(); };
+controls.onLearned = () => { write('bindings', controls.bindings); if (NATIVE) native.claims(claims()); renderLearn(); };
 
 function setFader(t: Target, v: number) {
   if (t === 'master') { master = v; write('master', v); audio.master(masterGain()); }
@@ -83,10 +93,12 @@ const modeBtns = MODES.map(([a, label]) => h('button', press(a), label));
 const midiDot = h('span', { class: 'dot' });
 const midiText = h('span', {}, 'Kein Keyboard');
 const mapBtn = h('button', { onclick: () => toggleMapping() }, 'Tasten zuordnen');
+const latencyBtn = h('button', { class: 'chip', hidden: !NATIVE, title: 'Tonausgabe einstellen', onclick: () => openSettings() }, 'Ton startet …');
 const header = h('header', {},
   h('div', { class: 'brand' }, 'KeyboardPerfekt'),
   h('div', { class: 'modes' }, ...modeBtns),
   h('button', { class: 'chip', title: 'MIDI-Eingang wählen', onclick: () => openSettings() }, midiDot, midiText),
+  latencyBtn,
   mapBtn,
   h('button', { onclick: () => openSettings() }, 'Einstellungen'),
 );
@@ -101,6 +113,7 @@ const notice = h('div', { class: 'notice', role: 'alert', hidden: true });
 function toggleMapping() { mapping = !mapping; controls.cancel(); renderLearn(); }
 
 function renderLearn() {
+  syncCapture();
   app.classList.toggle('learnmode', mapping);
   learnBar.hidden = !mapping;
   text(mapBtn, mapping ? 'Zuordnen beenden' : 'Tasten zuordnen');
@@ -130,7 +143,7 @@ function voicePanel(hand: 'right' | 'left') {
   const step = (d: number) => () => set({ [key]: Math.max(-3, Math.min(3, settings[key] + d)) });
   const extra = right
     ? h('div', { class: 'row' }, 'Stimmen', h('div', { class: 'seg' }, ...[1, 2, 3, 4].map((n) => h('button', { 'data-harm': n, title: n === 1 ? 'Wie gespielt' : `Melodie mit ${n - 1} Harmoniestimme(n)`, onclick: () => set({ harmony: n }) }, String(n)))))
-    : h('div', { class: 'row' }, 'Split', h('button', { class: 'splitbtn', onclick: () => { splitArmed = !splitArmed; render(); } }));
+    : h('div', { class: 'row' }, 'Split', h('button', { class: 'splitbtn', onclick: () => { splitArmed = !splitArmed; syncCapture(); render(); } }));
   const el = h('section', { class: `panel voice ${right ? 'r' : 'l'}` }, title, name,
     h('div', { class: 'row' }, 'Oktave',
       h('button', { class: 'step', 'aria-label': 'Oktave tiefer', onclick: step(-1) }, '−'), oct,
@@ -212,10 +225,37 @@ kb.addEventListener('pointercancel', lift);
 
 /* ---------- MIDI-Eingang ---------- */
 
-function onMidi(d: number[]) {
+/* MIDI-Monitor: zeigt, was jede Taste und jeder Regler wirklich sendet */
+interface Logged { time: Date; data: number[]; target: string }
+let midiLog: Logged[] = [];
+let logDrawn = true;
+const logEl = h('div', { class: 'midilog' });
+const logLine = (l: Logged) => [l.time.toLocaleTimeString('de', { minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }), l.data[0] < 0xf0 ? `Kanal ${(l.data[0] & 15) + 1}` : '', describe(l.data), l.target, hex(l.data)];
+function logMidi(d: number[]) {
+  const src = sourceOf(d);
+  const target = src && controls.bindings[src.id]?.target;
+  midiLog.push({ time: new Date(), data: d, target: target ? targetName(target) : '' });
+  if (midiLog.length > 500) midiLog = midiLog.slice(-300);
+  if (logDrawn && logEl.isConnected) { logDrawn = false; requestAnimationFrame(drawLog); }
+}
+function drawLog() {
+  logDrawn = true;
+  logEl.replaceChildren(...(midiLog.length ? midiLog.slice(-100).reverse().map((l) => h('div', {}, ...logLine(l).map((c) => h('span', {}, c)))) : ['Noch keine Meldung. Drücke eine Taste oder bewege einen Regler am Keyboard. Kommt hier nichts an, sendet das Bedienelement kein MIDI.']));
+}
+const targetName = (t: Target) => FADERS.find(([x]) => x === t)?.[1] ?? ARR.find(([x]) => x === t)?.[1] ?? MODES.find(([x]) => x === t)?.[1] ?? t;
+function openMonitor() {
+  const copy = h('button', { onclick: async () => { await navigator.clipboard.writeText(midiLog.map((l) => logLine(l).join('\t')).join('\n')).catch(() => {}); text(copy, 'Kopiert'); } }, 'Protokoll kopieren');
+  drawLog();
+  dialog.replaceChildren(dhead('MIDI-Monitor'), h('div', { class: 'row' }, copy, h('button', { onclick: () => { midiLog = []; drawLog(); } }, 'Leeren'), 'Neueste Meldung oben'), logEl);
+  if (!dialog.open) dialog.showModal();
+}
+
+/** played: Das Windows-Programm hat die Meldung schon selbst gespielt. */
+function onMidi(d: number[], played = false) {
   const type = d[0] & 0xf0;
   const noteOn = type === 0x90 && d[2] > 0;
-  if (splitArmed && noteOn && (d[0] & 15) !== 9) { splitArmed = false; set({ split: d[1] }); render(); return; }
+  logMidi(d);
+  if (splitArmed && noteOn && (d[0] & 15) !== 9) { splitArmed = false; syncCapture(); set({ split: d[1] }); render(); return; }
   if (controls.midi(d)) return;
   if (type === 0x90 || type === 0x80) {
     if ((d[0] & 15) !== 9) {
@@ -224,10 +264,19 @@ function onMidi(d: number[]) {
       if (noteOn) { const l = settings.mode > 1 && d[1] < settings.split; el?.classList.toggle('l', l); el?.classList.toggle('r', !l); }
     }
   }
-  audio.midi(d);
+  if (!played) audio.midi(d);
 }
 
 let hitTimer = 0;
+function hit() {
+  midiDot.classList.add('hit');
+  clearTimeout(hitTimer);
+  hitTimer = window.setTimeout(() => midiDot.classList.remove('hit'), 120);
+}
+function showInputs(names: string[]) {
+  midiDot.classList.toggle('on', names.length > 0);
+  text(midiText, midiError || (names.length ? names.join(', ') : 'Kein Keyboard gefunden'));
+}
 function bindInputs() {
   if (!access) return;
   const all = [...access.inputs.values()];
@@ -237,18 +286,25 @@ function bindInputs() {
     if (use) {
       names.push(i.name ?? 'MIDI-Gerät');
       i.onmidimessage = (e) => {
-        if (!e.data || e.data[0] >= 0xf8) return;
-        midiDot.classList.add('hit');
-        clearTimeout(hitTimer);
-        hitTimer = window.setTimeout(() => midiDot.classList.remove('hit'), 120);
+        if (!e.data || e.data[0] === 0xf8 || e.data[0] === 0xfe) return;
+        hit();
         onMidi([...e.data]);
       };
       i.open().catch(() => showNotice(`„${i.name}“ lässt sich nicht öffnen. Meist hält ein anderes Musikprogramm das Keyboard belegt: dort schließen, dann das USB-Kabel neu stecken.`));
     } else i.onmidimessage = null;
   }
-  midiDot.classList.toggle('on', names.length > 0);
-  text(midiText, midiError || (names.length ? names.join(', ') : 'Kein Keyboard gefunden'));
+  showInputs(names);
 }
+
+native.onMidi = (d) => { hit(); onMidi(d, true); };
+native.onInputs = (i) => { showInputs(i.used); showNotice(i.error); };
+native.onAudio = (r) => {
+  audioConfig = r.config;
+  write('audio', r.config);
+  text(latencyBtn, `Ton ${String(r.info.latencyMs).replace('.', ',')} ms`);
+  showNotice([r.info.note, r.info.bluetooth ? 'Der Ton läuft über Bluetooth. Das verzögert hörbar, egal was hier eingestellt ist. Bitte Lautsprecher oder Klinke wählen.' : ''].filter(Boolean).join(' '));
+  if (audioBox.isConnected) drawAudio(r);
+};
 
 async function startMidi() {
   if (!navigator.requestMIDIAccess) midiError = 'Browser ohne MIDI: Chrome oder Edge nutzen';
@@ -338,6 +394,24 @@ function openStyles() {
   dialog.showModal();
 }
 
+/** Tonausgabe des Windows-Programms */
+const audioBox = h('div');
+function drawAudio(r: AudioReport | null) {
+  if (!r) { audioBox.replaceChildren('Ton startet …'); return; }
+  const c = r.config;
+  const apply = (p: Partial<AudioConfig>) => native.audio({ ...c, ...p });
+  const select = (label: string, val: string, opts: Array<[string, string]>, fn: (v: string) => void) => {
+    const s = h('select', { 'aria-label': label, onchange: () => fn(s.value) }, ...opts.map(([v, l]) => h('option', { value: v, selected: v === val }, l)));
+    return s;
+  };
+  const driver = select('Ausgabeart', c.driver, [['exclusive', 'Exklusiv (schnellste, nur dieses Programm hat Ton)'], ['shared', 'Gemeinsam mit anderen Programmen'], ...(r.asio.length ? [['asio', 'ASIO-Treiber']] as Array<[string, string]> : [])],
+    (v) => apply({ driver: v as Driver, device: v === 'asio' ? r.asio[0] : c.driver === 'asio' ? '' : c.device }));
+  const device = select('Ausgabegerät', c.device, c.driver === 'asio' ? r.asio.map((n) => [n, n]) : [['', 'Standardgerät von Windows'], ...r.devices.map((d): [string, string] => [d.id, d.name + (d.bluetooth ? ' (Bluetooth, zu langsam)' : '')])], (v) => apply({ device: v }));
+  const buffer = select('Puffer', c.auto && !c.bufferMs ? '0' : String(c.bufferMs), [...new Set([0, 3, 5, 10, 20, c.bufferMs])].sort((a, b) => a - b).map((v) => [String(v), v ? `${v} ms Puffer` : 'Kleinster Puffer, der ohne Knacken läuft']), (v) => apply({ bufferMs: Number(v), auto: v === '0' }));
+  audioBox.replaceChildren(driver, device, buffer,
+    h('small', {}, `${r.info.deviceName}: Puffer ${(1000 * r.info.bufferFrames / r.info.sampleRate).toFixed(1).replace('.', ',')} ms, vom Tastendruck bis zum Wandler rechnerisch bis zu ${String(r.info.latencyMs).replace('.', ',')} ms. Aussetzer seit dem Start der Ausgabe: ${r.dropouts}.`));
+}
+
 function openSettings() {
   const check = (key: 'slashBass' | 'autoFill' | 'leftAudible') => { const c = h('input', { type: 'checkbox', checked: settings[key], 'aria-label': key, onchange: () => set({ [key]: c.checked }) }); return c; };
   const pick = (val: string, opts: Array<[string, string]>, fn: (v: string) => void) => {
@@ -346,11 +420,13 @@ function openSettings() {
   };
   const transpose = h('output', {}, String(settings.transpose));
   const tr = (d: number) => () => { const v = Math.max(-12, Math.min(12, Number(transpose.textContent) + d)); text(transpose, String(v)); set({ transpose: v }); };
-  const fontMsg = h('small', {}, 'Für andere Instrumente eine .sf2- oder .sf3-Datei laden. Sie bleibt bis zum Schließen der Seite aktiv.');
-  const file = h('input', { type: 'file', accept: '.sf2,.sf3', onchange: () => loadOwnFont(file.files?.[0], fontMsg) });
+  const fontMsg = h('small', {}, `Für andere Instrumente eine ${NATIVE ? '.sf2-Datei' : '.sf2- oder .sf3-Datei'} laden. Sie bleibt bis zum Schließen aktiv.`);
+  const file = h('input', { type: 'file', accept: NATIVE ? '.sf2' : '.sf2,.sf3', onchange: () => loadOwnFont(file.files?.[0], fontMsg) });
   const row = (label: string, ...ctl: Node[]) => [h('div', {}, label), h('div', {}, ...ctl)];
+  drawAudio(native.report);
   dialog.replaceChildren(dhead('Einstellungen'), h('div', { class: 'opts' },
-    ...row('MIDI-Eingang', pick(inputId, [['', 'Alle angeschlossenen Geräte'], ...[...(access?.inputs.values() ?? [])].map((i): [string, string] => [i.id, i.name ?? i.id])], (v) => { inputId = v; write('input', v); bindInputs(); }), h('small', {}, midiError)),
+    ...row('MIDI-Eingang', pick(inputId, [['', 'Alle angeschlossenen Geräte'], ...(NATIVE ? native.inputs.all.map((n): [string, string] => [n, n]) : [...(access?.inputs.values() ?? [])].map((i): [string, string] => [i.id, i.name ?? i.id]))], (v) => { inputId = v; write('input', v); if (NATIVE) native.input(v); else bindInputs(); }), h('small', {}, midiError)),
+    ...row('Was sendet mein Keyboard?', h('button', { onclick: () => openMonitor() }, 'MIDI-Monitor öffnen')),
     ...row('Transponieren', h('div', { class: 'row' }, h('button', { class: 'step', 'aria-label': 'Tiefer', onclick: tr(-1) }, '−'), transpose, h('button', { class: 'step', 'aria-label': 'Höher', onclick: tr(1) }, '+'), 'Halbtöne')),
     ...row('Akkorde greifen', pick(settings.chordMode, [['multi', 'Ein-Finger und gegriffen'], ['fingered', 'Nur gegriffen (ab 3 Tönen)']], (v) => set({ chordMode: v })),
       h('small', {}, 'Ein-Finger: Grundton allein = Dur, dazu schwarze Taste direkt links = Moll, weiße Taste direkt links = Septakkord, beide = Mollseptakkord.')),
@@ -358,8 +434,8 @@ function openSettings() {
     ...row('Fill-in beim Wechsel A, B, C', check('autoFill')),
     ...row('Linke Hand zur Begleitung hören', check('leftAudible')),
     ...row('Eigener Klangsatz', file, fontMsg),
-    ...row('Audio-Puffer', pick(String(latency), [['0', 'Kleinster (schnellste Reaktion)'], ['interactive', 'Normal'], ['balanced', 'Größer (falls es knackt)']], (v) => { latency = v === '0' ? 0 : (v as 'interactive'); write('latency', latency); }),
-      h('small', {}, `Ausgabeverzögerung jetzt etwa ${audio.latencyMs} ms laut Browser. Eine Änderung gilt nach dem Neuladen der Seite.`)),
+    ...(NATIVE ? row('Tonausgabe', audioBox) : row('Audio-Puffer', pick(String(latency), [['0', 'Kleinster (schnellste Reaktion)'], ['interactive', 'Normal'], ['balanced', 'Größer (falls es knackt)']], (v) => { latency = v === '0' ? 0 : (v as 'interactive'); write('latency', latency); }),
+      h('small', {}, `Ausgabeverzögerung jetzt etwa ${web.latencyMs} ms laut Browser. Eine Änderung gilt nach dem Neuladen der Seite.`))),
     ...row('Hängende Töne', h('button', { onclick: () => audio.action('panic') }, 'Alles stummschalten'))));
   dialog.showModal();
 }
@@ -446,6 +522,7 @@ audio.onError = showNotice;
 
 const startMsg = h('p', { role: 'status' }, 'Keyboard per USB anschließen und loslegen. Der Browser fragt danach einmal, ob er MIDI-Geräte nutzen darf.');
 const startBtn = h('button', { onclick: () => boot() }, 'Starten');
+if (NATIVE) text(startMsg, 'Klänge werden geladen.');
 app.append(h('main', { class: 'start' }, h('h1', {}, 'KeyboardPerfekt'), startMsg, startBtn));
 document.body.append(dialog);
 
@@ -456,14 +533,21 @@ async function boot() {
     // Der AudioContext muss direkt im Klick entstehen; die Styles kommen aus einer lokalen Datei und sind sofort da
     const mma = asset('styles.json').then((d) => (JSON.parse(new TextDecoder().decode(d)) as MmaStyle[]).map(fromMma));
     const own = loadOwnStyles().then((l) => l.flatMap((x) => { try { return [parseYamaha(x.data, x.file)]; } catch { return []; } }));
-    await audio.start(settings, masterGain(), latency, async () => {
+    if (NATIVE) {
+      const extra = [...await mma, ...await own];
+      styles = [...styles.filter((s) => s.group === 'Standard'), ...extra];
+      presets = JSON.parse(new TextDecoder().decode(await asset('presets.json')));
+      await native.start({ settings, master: masterGain(), audio: audioConfig, input: inputId, claims: claims(), styles: await own });
+      return;
+    }
+    await web.start(settings, masterGain(), latency, async () => {
       const extra = [...await mma, ...await own];
       styles = [...styles.filter((s) => s.group === 'Standard'), ...extra];
       return extra;
     });
     const font = await asset('GeneralUser-GS.sf2');
     presets = readPresets(font, 0);
-    await audio.loadFont(0, font.buffer);
+    await web.loadFont(0, font.buffer);
     void startMidi();
     navigator.wakeLock?.request('screen').catch(() => {});
     document.addEventListener('visibilitychange', () => { if (!document.hidden) navigator.wakeLock?.request('screen').catch(() => {}); });
@@ -473,3 +557,5 @@ async function boot() {
     startBtn.disabled = false;
   }
 }
+
+if (NATIVE) void boot();

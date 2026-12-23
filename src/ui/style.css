@@ -117,3 +117,9 @@ dialog h2 { margin: 0; font-size: 20px; }
   .mix.few { grid-template-columns: 1fr; } .modes { flex: 1 1 100%; flex-wrap: wrap; } .modes button { flex: 1 1 100px; } .picker { grid-template-columns: 1fr; grid-template-rows: 130px 1fr; }
   .opts { grid-template-columns: 1fr; }
 }
+
+.opts select + select { margin-top: 6px; }
+.midilog { margin-top: 12px; height: 60vh; overflow: auto; font-variant-numeric: tabular-nums; }
+.midilog div { display: grid; grid-template-columns: 90px 80px 1fr 110px 170px; gap: 12px; padding: 5px 0; border-bottom: 1px solid #ffffff14; }
+.midilog div:first-child { color: var(--go); }
+.midilog span { overflow-wrap: anywhere; }

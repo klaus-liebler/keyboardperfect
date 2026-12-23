@@ -1,25 +1,37 @@
-/** Baut `dist/` (für Webserver) und mit `--single` zusätzlich `dist/KeyboardPerfekt.html` als eine Datei. */
+/**
+ * Baut `dist/` (für Webserver) und mit `--single` zusätzlich `dist/KeyboardPerfekt.html` als eine Datei.
+ * `--native` erzeugt stattdessen die Oberfläche für das Windows-Programm in `native/App/ui`.
+ */
 import { build, context } from 'esbuild';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-const dist = path.join(root, 'dist');
 const args = process.argv.slice(2);
+const native = args.includes('--native');
+const dist = path.join(root, native ? 'native/App/ui' : 'dist');
 fs.rmSync(dist, { recursive: true, force: true });
 fs.mkdirSync(dist);
 
 const opts = {
   absWorkingDir: root, bundle: true, minify: !args.includes('--serve'), target: 'chrome111', charset: 'utf8', outdir: dist,
-  entryPoints: { app: 'src/ui/main.ts', worklet: 'src/worklet.ts', style: 'src/ui/style.css' }, logLevel: 'info',
+  entryPoints: { app: 'src/ui/main.ts', style: 'src/ui/style.css', ...(native ? {} : { worklet: 'src/worklet.ts' }) },
+  define: { NATIVE: String(native) }, logLevel: 'info',
 };
-const STATIC = { 'libfluidsynth.js': 'vendor/libfluidsynth.cjs', 'js-synthesizer.worklet.js': 'vendor/js-synthesizer.worklet.js', 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' };
+const STATIC = native ? { 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' } : { 'libfluidsynth.js': 'vendor/libfluidsynth.cjs', 'js-synthesizer.worklet.js': 'vendor/js-synthesizer.worklet.js', 'GeneralUser-GS.sf2': 'public/GeneralUser-GS.sf2', 'styles.json': 'public/styles.json' };
 const html = fs.readFileSync(path.join(root, 'src/index.html'), 'utf8');
 for (const [name, from] of Object.entries(STATIC)) fs.copyFileSync(path.join(root, from), path.join(dist, name));
 fs.writeFileSync(path.join(dist, 'index.html'), html
   .replace('<!--STYLE-->', '<link rel="stylesheet" href="style.css">').replace('<!--ASSETS-->\n', '')
   .replace('<!--SCRIPT-->', '<script src="app.js"></script>'));
+
+if (native) {
+  const { readPresets } = await import('../src/ui/soundfont.ts');
+  fs.writeFileSync(path.join(dist, 'presets.json'), JSON.stringify(readPresets(new Uint8Array(fs.readFileSync(path.join(dist, 'GeneralUser-GS.sf2'))), 0)));
+  execFileSync(process.execPath, [path.join(root, 'tools/native/export-styles.ts'), path.join(dist, 'styles-native.json')]);
+}
 
 if (args.includes('--serve')) {
   const ctx = await context(opts);

@@ -1,3 +1,7 @@
 node_modules/
 dist/
 render/
+bin/
+obj/
+publish/
+native/App/ui/

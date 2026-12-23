@@ -1,27 +1,32 @@
 # KeyboardPerfekt
 
-Begleitkeyboard im Browser für USB-MIDI-Keyboards wie das M-Audio Axiom 61.
+Begleitkeyboard für USB-MIDI-Keyboards wie das M-Audio Axiom 61. Zwei Fassungen mit derselben Oberfläche:
 
-**Sofort spielen:** `KeyboardPerfekt.html` in Chrome oder Edge öffnen (Doppelklick), „Starten“, MIDI-Zugriff erlauben.
+- **Windows-Programm** (`native/`, .NET 10): liest MIDI direkt und gibt den Ton über WASAPI exklusiv oder ASIO aus. Für niedrige Verzögerung gedacht, das ist die Hauptfassung.
+- **Browser-Fassung** (`KeyboardPerfekt.html`): läuft ohne Installation in Chrome und Edge, verzögert aber deutlich mehr.
 
 ## Entwickeln
 
     npm install
-    npm start        # http://localhost:5173
+    npm run native   # Oberfläche bauen und native/publish/KeyboardPerfekt.exe erzeugen (.NET SDK 10)
+    npm start        # Browser-Fassung auf http://localhost:5173
+    npm run build    # dist/KeyboardPerfekt.html
     npm test         # Akkorderkennung, Styles, Ablauf
     npm run check    # Typprüfung
-    npm run build    # dist/ und dist/KeyboardPerfekt.html
-    npm run render   # alle Styles als WAV
+
+`KeyboardPerfekt --ohne-fenster` startet nur den Dienst und liest MIDI-Meldungen als Hex-Zeilen von der Standardeingabe; so läuft das Programm für Tests auch unter Linux (ohne Ton, mit `KP_AUFNAHME=datei.f32` als Mitschnitt).
 
 ## Aufbau
 
-- `src/engine/` Spielmodi, Akkorderkennung, Begleitautomatik, Styles. Kennt weder Browser noch Oberfläche.
-- `src/engine/fluid.ts` einzige Stelle, die den Synthesizer kennt (FluidSynth als WASM).
-- `src/worklet.ts` Audio-Thread. Töne beginnen samplegenau, unabhängig von der Oberfläche.
-- `src/ui/` Oberfläche, Web MIDI, Zuordnung von Zusatztasten und Fußschaltern.
-- `src/engine/styles.ts` die Styles als Textmuster; das Format steht in `style.ts`.
+- `native/Engine/` Spielmodi, Akkorderkennung, Begleitautomatik in C#, Klang über MeltySynth. Muss dieselben Noten liefern wie `src/engine/`: `tools/native/reference.ts` und `native/Check` schreiben beide Protokolle zum Vergleichen.
+- `native/App/` Tonausgabe, MIDI-Eingang und der lokale Dienst, mit dem die Oberfläche spricht. Noten gehen vom Treiber direkt in den Audio-Thread, nicht über die Oberfläche.
+- `src/engine/` dieselbe Logik in TypeScript für den Browser, dazu der Import von Yamaha-Styles.
+- `src/worklet.ts`, `src/engine/fluid.ts` Audio-Thread und Synthesizer der Browser-Fassung.
+- `src/ui/` Oberfläche beider Fassungen, Zuordnung von Zusatztasten und Fußschaltern, MIDI-Monitor.
+- `tools/mma/` wandelt Styles aus MMA nach `public/styles.json`.
 
 ## Lizenzen
 
-Software: GPL-2.0-or-later (`LICENSE`). FluidSynth: LGPL-2.1. js-synthesizer: BSD-3-Clause.
+Software: GPL-2.0-or-later (`LICENSE`). Styles: eigene und aus der MMA-Bibliothek (GPL-2.0-or-later).
+MeltySynth und NAudio: MIT. FluidSynth: LGPL-2.1. js-synthesizer: BSD-3-Clause.
 Klänge: GeneralUser GS 2.0.3 von S. Christian Collins. Texte in `vendor/`.
