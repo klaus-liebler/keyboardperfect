@@ -123,3 +123,5 @@ dialog h2 { margin: 0; font-size: 20px; }
 .midilog div { display: grid; grid-template-columns: 90px 80px 1fr 110px 170px; gap: 12px; padding: 5px 0; border-bottom: 1px solid #ffffff14; }
 .midilog div:first-child { color: var(--go); }
 .midilog span { overflow-wrap: anywhere; }
+.measure { font-size: 1.15rem; line-height: 1.45; }
+.midilog.short { height: auto; }

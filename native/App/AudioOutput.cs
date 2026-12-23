@@ -126,7 +126,7 @@ public sealed partial class WasapiOutput : AudioOutput
         }
         else
         {
-            (client, format, periodFrames) = OpenShared(c.BufferMs);
+            (client, format, periodFrames) = OpenShared(c.BufferMs, notes);
             bufferFrames = client.BufferSize;
             latency = (2.0 * periodFrames / format.SampleRate + client.StreamLatency / 1e7) * 1000;
         }
@@ -188,7 +188,7 @@ public sealed partial class WasapiOutput : AudioOutput
         }
     }
 
-    (AudioClient, WaveFormat, int) OpenShared(double ms)
+    (AudioClient, WaveFormat, int) OpenShared(double ms, List<string> notes)
     {
         // Zuerst am Klangverbesserer des Notebooks vorbei (Raw), der oft selbst verzögert
         foreach (var raw in new[] { true, false })
@@ -203,6 +203,7 @@ public sealed partial class WasapiOutput : AudioOutput
                 var want = Math.Max(p.ChooseLowestLatencyPeriod(), (uint)(ms / 1000 * mix.SampleRate) / p.FundamentalPeriodInFrames * p.FundamentalPeriodInFrames);
                 want = Math.Min(want, p.MaxPeriodInFrames);
                 a.InitializeSharedAudioStream(AudioClientStreamFlags.EventCallback, want, mix, Guid.Empty);
+                if (!raw) notes.Add("Das Gerät lässt sich nur mit Klangeffekten ansprechen.");
                 return (a, mix, (int)want);
             }
             catch { a.Dispose(); }

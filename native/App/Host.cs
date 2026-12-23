@@ -29,6 +29,8 @@ public sealed class Host : IDisposable
     volatile HashSet<string> claimed = [];
     volatile bool capture;
     volatile bool started;
+    volatile LatencyProbe.KeyTest? keyTest;
+    volatile bool measuring;
 
     public Host(SoundFont font, List<Style> styles, Action<string> send)
     {
@@ -39,7 +41,12 @@ public sealed class Host : IDisposable
         // ASIO-Treiber sind COM-Objekte und erwarten einen STA-Thread
         if (OperatingSystem.IsWindows()) t.SetApartmentState(ApartmentState.STA);
         t.Start();
-        Input = new(OnMidi, d => Send(new { t = "midi", data = d.Select(b => (int)b) })) { Changed = (_, _, _) => SendMidiState() };
+        Input = new(OnMidi, d =>
+        {
+            // F5 kommt vom Keyboard nie; Tests melden damit die Notebook-Taste
+            if (d[0] == 0xf5) keyTest?.PcHit();
+            else Send(new { t = "midi", data = d.Select(b => (int)b) });
+        }) { Changed = (_, _, _) => SendMidiState() };
         watch = new(_ => CheckDropouts(), null, 1000, 1000);
     }
 
@@ -56,6 +63,11 @@ public sealed class Host : IDisposable
 
     public void OnMidi(int status, int a, int b)
     {
+        if (measuring)
+        {
+            if ((status & 0xf0) == 0x90 && b > 0) keyTest?.Hit(Input.LagMs);
+            return;
+        }
         // Noten und Regler sofort spielen; zugeordnete Tasten und alles beim Anlernen wertet die Oberfläche aus
         var release = (status & 0xf0) == 0x80 || (status & 0xf0) == 0x90 && b == 0;
         var own = capture && !release || claimed.Count > 0 && SourceId(status, a) is { } id && claimed.Contains(id);
@@ -145,6 +157,42 @@ public sealed class Host : IDisposable
         Send(new { t = "audio", info = o.Info, config, dropouts = o.Dropouts, devices = AudioOutput.Devices(), asio = AudioOutput.AsioDrivers() });
     }
 
+    static void Note(string line)
+    {
+        try { File.AppendAllText(Path.Combine(Win.Data, "messungen.txt"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}"); } catch (IOException) { }
+    }
+
+    /// <summary>Die eingestellte Ausgabe mit Tastenanschlägen durchmessen</summary>
+    void MeasureKeys()
+    {
+        output?.Dispose();
+        output = null;
+        measuring = true;
+        try
+        {
+            var test = new LatencyProbe.KeyTest(config, (step, hits) => Send(new { t = "measure", phase = "hit", step, hits, of = LatencyProbe.KeyTest.Strikes }));
+            keyTest = test;
+            if (test.Run() is { } result)
+            {
+                Note(result.ToString());
+                Send(new { t = "measure", phase = "result", result });
+            }
+        }
+        catch (Exception e)
+        {
+            var text = $"{e.GetType().Name} {e.HResult:X8} {e.Message}";
+            Note(text);
+            Send(new { t = "measure", phase = "failed", text });
+        }
+        finally
+        {
+            keyTest = null;
+            measuring = false;
+            Send(new { t = "measure", phase = "end" });
+            OpenAudio();
+        }
+    }
+
     // Knackt es dauerhaft, den Puffer selbst eine Stufe vergrößern, statt den Nutzer suchen zu lassen
     void CheckDropouts()
     {
@@ -194,6 +242,8 @@ public sealed class Host : IDisposable
             case "master": SetMaster(m["value"]!.GetValue<double>()); break;
             case "claims": SetClaims(m["ids"]!); break;
             case "capture": capture = m["on"]!.GetValue<bool>(); break;
+            case "measure": audioWork.Add(MeasureKeys); break;
+            case "measureStop": measuring = false; keyTest?.Abort(); break;
             case "input": Input.Select(m["name"]!.GetValue<string>()); break;
             case "audio":
                 var c = m["config"]!.Deserialize<AudioConfig>(Style.Json)!;
@@ -225,7 +275,12 @@ public sealed class Host : IDisposable
     }
 
     /// <summary>Alle Tasten loslassen, wenn das Fenster zugeht</summary>
-    public void Silence() => commands.Enqueue(p => p.Action("panic"));
+    public void Silence()
+    {
+        measuring = false;
+        keyTest?.Abort();
+        commands.Enqueue(p => p.Action("panic"));
+    }
 
     public void Dispose()
     {

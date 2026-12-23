@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node tools/build.mjs --serve",
     "build": "node tools/build.mjs --single",
-    "native": "node tools/build.mjs --native && dotnet publish native/App -c Release -r win-x64 -o native/publish",
+    "native": "node tools/build.mjs --native",
     "test": "node --test test/*.test.ts",
     "check": "tsc --noEmit",
     "render": "node tools/render.ts"

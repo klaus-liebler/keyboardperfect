@@ -1,23 +1,27 @@
 # KeyboardPerfect
 
-Begleitkeyboard für USB-MIDI-Keyboards wie das M-Audio Axiom 61. Zwei Fassungen mit derselben Oberfläche:
+Begleitkeyboard für USB-MIDI-Keyboards wie das M-Audio Axiom 61. Windows-Programm in .NET 10, das MIDI direkt liest und den Ton über WASAPI oder ASIO ausgibt.
 
-- **Windows-Programm** (`native/`, .NET 10): liest MIDI direkt und gibt den Ton über WASAPI exklusiv oder ASIO aus. Für niedrige Verzögerung gedacht, das ist die Hauptfassung.
-- **Browser-Fassung** (`KeyboardPerfect.html`): läuft ohne Installation in Chrome und Edge, verzögert aber deutlich mehr.
+## Starten
+
+    dotnet run
+
+im Hauptordner genügt, nötig ist nur das .NET SDK 10. Eine einzelne EXE zum Weitergeben:
+
+    dotnet publish -c Release -r win-x64 -o publish
 
 ## Entwickeln
 
-    npm install
-    npm run native   # Oberfläche bauen und native/publish/KeyboardPerfect.exe erzeugen (.NET SDK 10)
-    npm start        # Browser-Fassung auf http://localhost:5173
-    npm run build    # dist/KeyboardPerfect.html
+Die Oberfläche (`src/ui/`, TypeScript) liegt fertig gebaut in `native/App/ui/`. Wer sie ändern will, braucht Node ab 22.18 und einmal `npm install`; danach baut `dotnet run` sie nach Änderungen von selbst neu.
+
     npm test         # Akkorderkennung, Styles, Ablauf
     npm run check    # Typprüfung
+    npm run build    # alte Browser-Fassung als dist/KeyboardPerfect.html, verzögert stark
 
-`KeyboardPerfect --ohne-fenster` startet nur den Dienst und liest MIDI-Meldungen als Hex-Zeilen von der Standardeingabe; so läuft das Programm für Tests auch unter Linux (ohne Ton, mit `KP_AUFNAHME=datei.f32` als Mitschnitt).
+`dotnet run -- --ohne-fenster` startet nur den Dienst und liest MIDI-Meldungen als Hex-Zeilen von der Standardeingabe; so läuft das Programm für Tests auch unter Linux (ohne Ton, mit `KP_AUFNAHME=datei.f32` als Mitschnitt).
 
-`KeyboardPerfect --pruefe-ton | more` öffnet alle Ausgabearten still und nennt Puffer, Verzögerung und Aussetzer.
-`KeyboardPerfect --miss-verzoegerung | more` spielt Klicks und misst über das Mikrofon, wann sie wirklich zu hören sind.
+`dotnet run -- --pruefe-ton | more` öffnet alle Ausgabearten still und nennt Puffer, Verzögerung und Aussetzer.
+`dotnet run -- --miss-verzoegerung | more` spielt Klicks und misst über das Mikrofon, wann sie wirklich zu hören sind.
 
 ## Aufbau
 

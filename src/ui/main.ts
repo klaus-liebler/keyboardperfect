@@ -1,5 +1,5 @@
 import { AudioHost, asset } from './audio.ts';
-import { AUDIO_DEFAULT, NativeHost, type AudioConfig, type AudioReport, type Driver } from './native.ts';
+import { AUDIO_DEFAULT, NativeHost, type AudioConfig, type AudioReport, type Driver, type KeyResult } from './native.ts';
 import { Controls, DEFAULT_BINDINGS, describe, hex, isFader, sourceOf, sourceLabel, type Bindings, type Target } from './controls.ts';
 import { CATEGORIES, readPresets, type Preset } from './soundfont.ts';
 import { DEFAULTS, type Action, type EngineState, type MixId, type Settings, type Voice } from '../engine/engine.ts';
@@ -412,6 +412,31 @@ function drawAudio(r: AudioReport | null) {
     h('small', {}, `${r.info.deviceName}: Puffer ${(1000 * r.info.bufferFrames / r.info.sampleRate).toFixed(1).replace('.', ',')} ms, vom Tastendruck bis zum Wandler rechnerisch bis zu ${String(r.info.latencyMs).replace('.', ',')} ms. Aussetzer seit dem Start der Ausgabe: ${r.dropouts}.`));
 }
 
+/** Geführte Messung vom Tastenanschlag bis zum Ton */
+const measured: KeyResult[] = [];
+let measureRunning = false;
+const DRIVER: Record<string, string> = { exclusive: 'Exklusiv', shared: 'Gemeinsam', asio: 'ASIO', silent: 'Test' };
+function openMeasure() {
+  const de = (n: number) => String(n).replace('.', ',');
+  const status = h('p', { class: 'measure', role: 'status' }, 'Lege das Notebook neben das Keyboard, Mikrofon möglichst nah an den Tasten. Lautstärke etwa halb, im Raum ruhig.');
+  const list = h('div', { class: 'midilog short' });
+  const draw = () => list.replaceChildren(...measured.map((r) => h('p', {}, r.used < 4
+    ? `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: nur ${r.used} von ${r.of} Anschlägen auswertbar. Gehört hat „${r.microphone}“. Bitte kräftiger anschlagen und näher an dieses Mikrofon.`
+    : `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: vom Tastenanschlag bis zum Ton ${de(r.totalMs)} ms (${de(r.minMs)} bis ${de(r.maxMs)}, ${r.used} von ${r.of} Anschlägen). ${r.split ? `Davon Keyboard bis Programm ${de(r.keyboardMs)} ms, Programm bis Ton ${de(r.outputMs)} ms. Mikrofonverzögerung ${de(r.microphoneMs)} ms herausgerechnet, in Windows gewartet ${de(r.windowsMs)} ms.` : 'Die Notebook-Taste war nicht deutlich genug zu hören, deshalb keine Teilzeiten.'}`)));
+  const go = h('button', { onclick: () => { if (measureRunning) native.measureStop(); else { measureRunning = true; text(go, 'Abbrechen'); native.measure(); } } }, 'Messung starten');
+  native.onMeasure = (m) => {
+    if (m.phase === 'hit') text(status, m.step ? `Schritt 2 von 2: Schlage jetzt eine Taste am Keyboard kräftig an, halte sie etwa eine Sekunde und lass los. ${m.hits} von ${m.of}` : `Schritt 1 von 2: Schlage die Taste A am Notebook kräftig an, halte sie etwa eine Sekunde und lass los. ${m.hits} von ${m.of}`);
+    else if (m.phase === 'result') { measured.push(m.result); draw(); }
+    else if (m.phase === 'failed') list.append(h('p', {}, `Durchgang nicht möglich: ${m.text}`));
+    else { measureRunning = false; text(go, 'Noch einmal messen'); text(status, 'Fertig. Für einen Vergleich etwas ändern, zum Beispiel die USB-Buchse, und noch einmal messen.'); }
+  };
+  draw();
+  dialog.replaceChildren(dhead('Verzögerung messen'), status, h('div', { class: 'row' }, go),
+    h('small', {}, 'Während der Messung hört das Mikrofon mit. Die Aufnahme bleibt im Arbeitsspeicher und wird danach verworfen, nur die Zahlen werden notiert. Statt des Instruments hörst du kurze Klicks.'), list);
+  if (!dialog.open) dialog.showModal();
+}
+dialog.addEventListener('close', () => { if (measureRunning) native.measureStop(); });
+
 function openSettings() {
   const check = (key: 'slashBass' | 'autoFill' | 'leftAudible') => { const c = h('input', { type: 'checkbox', checked: settings[key], 'aria-label': key, onchange: () => set({ [key]: c.checked }) }); return c; };
   const pick = (val: string, opts: Array<[string, string]>, fn: (v: string) => void) => {
@@ -434,7 +459,7 @@ function openSettings() {
     ...row('Fill-in beim Wechsel A, B, C', check('autoFill')),
     ...row('Linke Hand zur Begleitung hören', check('leftAudible')),
     ...row('Eigener Klangsatz', file, fontMsg),
-    ...(NATIVE ? row('Tonausgabe', audioBox) : row('Audio-Puffer', pick(String(latency), [['0', 'Kleinster (schnellste Reaktion)'], ['interactive', 'Normal'], ['balanced', 'Größer (falls es knackt)']], (v) => { latency = v === '0' ? 0 : (v as 'interactive'); write('latency', latency); }),
+    ...(NATIVE ? [...row('Tonausgabe', audioBox), ...row('Verzögerung', h('button', { onclick: () => openMeasure() }, 'Mit Keyboard und Mikrofon messen'))] : row('Audio-Puffer', pick(String(latency), [['0', 'Kleinster (schnellste Reaktion)'], ['interactive', 'Normal'], ['balanced', 'Größer (falls es knackt)']], (v) => { latency = v === '0' ? 0 : (v as 'interactive'); write('latency', latency); }),
       h('small', {}, `Ausgabeverzögerung jetzt etwa ${web.latencyMs} ms laut Browser. Eine Änderung gilt nach dem Neuladen der Seite.`))),
     ...row('Hängende Töne', h('button', { onclick: () => audio.action('panic') }, 'Alles stummschalten'))));
   dialog.showModal();
@@ -516,7 +541,8 @@ audio.onState = (s) => {
   if (first) renderLearn();
 };
 
-audio.onError = showNotice;
+// Vor dem ersten Lebenszeichen der Engine gibt es noch keine Hinweiszeile
+audio.onError = (m) => { if (engine) showNotice(m); else text(startMsg, m); };
 
 /* ---------- Start ---------- */
 
