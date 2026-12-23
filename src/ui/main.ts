@@ -422,13 +422,13 @@ function openMeasure() {
   const list = h('div', { class: 'midilog short' });
   const draw = () => list.replaceChildren(...measured.map((r) => h('p', {}, r.used < 4
     ? `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: nur ${r.used} von ${r.of} Anschlägen auswertbar. Gehört hat „${r.microphone}“. Bitte kräftiger anschlagen und näher an dieses Mikrofon.`
-    : `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: vom Tastenanschlag bis zum Ton ${de(r.totalMs)} ms (${de(r.minMs)} bis ${de(r.maxMs)}, ${r.used} von ${r.of} Anschlägen). Rohwerte: Anschlag bis MIDI ${de(r.hitToMidiMs)} ms, MIDI bis Ton ${de(r.midiToToneMs)} ms.`)));
+    : `${DRIVER[r.driver] ?? r.driver}, ${r.deviceName}: vom Tastenanschlag bis zum Ton ${de(r.totalMs)} ms (${de(r.minMs)} bis ${de(r.maxMs)}, ${r.used} von ${r.of} Anschlägen). ${r.split ? `Davon Keyboard bis Programm ${de(r.keyboardMs)} ms, Programm bis Ton ${de(r.outputMs)} ms. Mikrofonverzögerung ${de(r.microphoneMs)} ms herausgerechnet, in Windows gewartet ${de(r.windowsMs)} ms.` : 'Die Notebook-Taste war nicht deutlich genug zu hören, deshalb keine Teilzeiten.'}`)));
   const go = h('button', { onclick: () => { if (measureRunning) native.measureStop(); else { measureRunning = true; text(go, 'Abbrechen'); native.measure(); } } }, 'Messung starten');
   native.onMeasure = (m) => {
-    if (m.phase === 'hit') text(status, `Durchgang ${m.step + 1} von ${m.steps}: Schlage eine Taste kräftig an, halte sie etwa eine Sekunde und lass los. ${m.hits} von ${m.of}`);
+    if (m.phase === 'hit') text(status, m.step ? `Schritt 2 von 2: Schlage jetzt eine Taste am Keyboard kräftig an, halte sie etwa eine Sekunde und lass los. ${m.hits} von ${m.of}` : `Schritt 1 von 2: Schlage die Taste A am Notebook kräftig an, halte sie etwa eine Sekunde und lass los. ${m.hits} von ${m.of}`);
     else if (m.phase === 'result') { measured.push(m.result); draw(); }
     else if (m.phase === 'failed') list.append(h('p', {}, `Durchgang nicht möglich: ${m.text}`));
-    else { measureRunning = false; text(go, 'Noch einmal messen'); text(status, 'Fertig. Für einen Vergleich etwas ändern, zum Beispiel Klangeffekte ausschalten, und noch einmal messen.'); }
+    else { measureRunning = false; text(go, 'Noch einmal messen'); text(status, 'Fertig. Für einen Vergleich etwas ändern, zum Beispiel die USB-Buchse, und noch einmal messen.'); }
   };
   draw();
   dialog.replaceChildren(dhead('Verzögerung messen'), status, h('div', { class: 'row' }, go),

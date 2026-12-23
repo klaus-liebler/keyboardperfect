@@ -11,7 +11,7 @@ namespace KeyboardPerfect;
 /// verzögern. Eine Eigenverzögerung des Mikrofonwegs steckt mit darin, er ist also eine Obergrenze.
 /// Aufnahmen bleiben im Arbeitsspeicher und werden nicht gespeichert.
 /// </summary>
-public static class LatencyProbe
+public static partial class LatencyProbe
 {
     const int Clicks = 12;
 
@@ -62,32 +62,71 @@ public static class LatencyProbe
     }
 
     /// <summary>
-    /// Misst vom hörbaren Aufschlag der Taste bis zum Ton. Aufschlag und Ton kommen beide über das Mikrofon,
-    /// dessen eigene Verzögerung fällt deshalb heraus.
+    /// Zerlegt die Zeit vom Aufschlag der Taste bis zum Ton. Aufschlag und Ton kommen beide über das Mikrofon, für die
+    /// Gesamtzeit fällt dessen Verzögerung deshalb heraus. Für die Teilzeiten wird sie vorab mit der Notebook-Tastatur
+    /// bestimmt, deren eigene Verzögerung klein und bekannt ist.
     /// </summary>
-    public sealed class KeyTest(AudioConfig config, Action<int> progress)
+    public sealed partial class KeyTest(AudioConfig config, Action<int, int> progress)
     {
         public const int Strikes = 8;
-        readonly List<double> midi = [];
+        /// <summary>Übliche Zeit vom Aufschlag einer Notebook-Taste bis zur Meldung in Windows, geschätzt</summary>
+        const double PcKeyMs = 10;
+
+        readonly Lock gate = new();
+        readonly List<double> pc = [], midi = [], lags = [];
         int pending;
-        readonly ManualResetEventSlim done = new();
+        readonly ManualResetEventSlim pcDone = new(), done = new();
         volatile bool aborted;
 
-        /// <summary>Aus dem MIDI-Rückruf: Taste angeschlagen</summary>
-        public void Hit()
+        static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
+        /// <summary>Taste A am Notebook</summary>
+        public void PcHit()
         {
-            var t = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-            lock (midi)
+            lock (gate)
             {
-                if (midi.Count >= Strikes || midi.Count > 0 && t - midi[^1] < 0.6) return;
+                if (pc.Count >= Strikes || pc.Count > 0 && Now - pc[^1] < 0.6) return;
+                pc.Add(Now);
+                progress(0, pc.Count);
+                if (pc.Count == Strikes) pcDone.Set();
+            }
+        }
+
+        /// <summary>Aus dem MIDI-Rückruf: Taste am Keyboard</summary>
+        /// <param name="lagMs">Alter der Meldung laut Windows-Zeitstempel</param>
+        public void Hit(double lagMs)
+        {
+            var t = Now;
+            lock (gate)
+            {
+                if (!pcDone.IsSet || midi.Count >= Strikes || midi.Count > 0 && t - midi[^1] < 0.6) return;
                 midi.Add(t);
+                lags.Add(lagMs);
                 Volatile.Write(ref pending, 1);
-                progress(midi.Count);
+                progress(1, midi.Count);
                 if (midi.Count == Strikes) done.Set();
             }
         }
 
-        public void Abort() { aborted = true; done.Set(); }
+        public void Abort() { aborted = true; pcDone.Set(); done.Set(); }
+
+        [LibraryImport("user32.dll")] private static partial short GetAsyncKeyState(int key);
+        [LibraryImport("winmm.dll")] private static partial uint timeBeginPeriod(uint ms);
+        [LibraryImport("winmm.dll")] private static partial uint timeEndPeriod(uint ms);
+
+        void WatchPcKey()
+        {
+            timeBeginPeriod(1);
+            var down = false;
+            while (!pcDone.IsSet)
+            {
+                var now = GetAsyncKeyState('A') < 0;
+                if (now && !down) PcHit();
+                down = now;
+                Thread.Sleep(1);
+            }
+            timeEndPeriod(1);
+        }
 
         public KeyResult? Run()
         {
@@ -102,51 +141,69 @@ public static class LatencyProbe
                 for (var i = 0; i < l.Length && at < click.Length; i++) l[i] = click[at++];
                 l.CopyTo(r);
             });
-            if (!done.Wait(60_000)) return null;
-            Thread.Sleep(500);
+            progress(0, 0);
+            new Thread(WatchPcKey) { IsBackground = true, Priority = ThreadPriority.Highest }.Start();
+            if (!pcDone.Wait(60_000)) { Abort(); return null; }
+            if (aborted) return null;
+            Thread.Sleep(600);
+            progress(1, 0);
+            if (!done.Wait(60_000) || aborted) return null;
+            Thread.Sleep(600);
             var (samples, stamps, rate) = mic.Stop();
-            return aborted ? null : Evaluate(o.Info, mic.Name, samples, stamps, rate);
+            return Evaluate(o.Info, mic.Name, samples, stamps, rate);
         }
 
         KeyResult Evaluate(AudioInfo info, string micName, float[] s, double[] stamps, int rate)
         {
             var template = Click(rate);
-            List<double> total = [], toMidi = [], toTone = [];
             var ms = rate / 1000;
+            List<double> micLag = [], total = [], toMidi = [], toTone = [];
+            foreach (var t in pc)
+            {
+                var at = Array.FindIndex(stamps, x => x >= t);
+                if (at >= 0 && Thump(s, at - 50 * ms, at + 250 * ms, ms) is { } hit) micLag.Add((stamps[hit] - t) * 1000);
+            }
             foreach (var t in midi)
             {
-                var from = Array.FindIndex(stamps, x => x >= t);
-                if (from < 0 || Find(s, from, template, (int)(0.4 * rate)) is not { } tone) continue;
-                // Aufschlag: lautestes Geräusch vor dem Ton, davon der Beginn
-                var lo = Math.Max(0, Math.Max(from - 100 * ms, tone - 400 * ms));
-                var n = (tone - ms - lo) / ms;
-                if (n < 10) continue;
-                var e = new double[n];
-                for (var i = 0; i < n; i++)
-                {
-                    // Differenz statt Rohsignal: unterdrückt Brummen und Trittschall
-                    double sum = 0;
-                    for (var j = Math.Max(1, lo + i * ms); j < lo + (i + 1) * ms; j++) { var d = s[j] - s[j - 1]; sum += d * d; }
-                    e[i] = sum;
-                }
-                var noise = e.Order().ElementAt(n / 4);
-                var peak = e.Max();
-                if (peak < 20 * noise) continue;
-                var hit = lo + Array.FindIndex(e, x => x > Math.Max(peak * 0.1, 6 * noise)) * ms;
+                var at = Array.FindIndex(stamps, x => x >= t);
+                if (at < 0 || Find(s, at, template, (int)(0.4 * rate)) is not { } tone) continue;
+                toTone.Add((stamps[tone] - t) * 1000);
+                if (Thump(s, at - 200 * ms, Math.Min(at + 250 * ms, tone - 2 * ms), ms) is not { } hit) continue;
                 total.Add((stamps[tone] - stamps[hit]) * 1000);
                 toMidi.Add((t - stamps[hit]) * 1000);
-                toTone.Add((stamps[tone] - t) * 1000);
             }
-            static double Mid(List<double> v) => v.Count == 0 ? 0 : Math.Round(v.Order().ElementAt(v.Count / 2), 1);
-            return new(info.Driver, info.DeviceName, info.LatencyMs, total.Count, Strikes, Mid(total),
-                total.Count == 0 ? 0 : Math.Round(total.Min(), 1), total.Count == 0 ? 0 : Math.Round(total.Max(), 1), Mid(toMidi), Mid(toTone), micName);
+            var known = micLag.Count >= Strikes / 2 && toMidi.Count >= Strikes / 2;
+            var delay = Mid(micLag) + PcKeyMs;
+            return new(info.Driver, info.DeviceName, info.LatencyMs, total.Count, Strikes, Round(Mid(total)), Round(total.DefaultIfEmpty().Min()), Round(total.DefaultIfEmpty().Max()),
+                known, Round(Mid(toMidi) + delay), Round(Mid(toTone) - delay), Round(delay), Round(Mid(lags)), micName,
+                $"Mikrofon [{List(micLag)}], Anschlag bis MIDI roh [{List(toMidi)}], MIDI bis Ton roh [{List(toTone)}], Windows [{List(lags)}]");
+        }
+
+        static double Mid(List<double> v) => v.Count == 0 ? 0 : v.Order().ElementAt(v.Count / 2);
+        static double Round(double v) => Math.Round(v, 1);
+        static string List(List<double> v) => string.Join(' ', v.Select(x => x.ToString("F0")));
+
+        /// Beginn des lautesten Geräuschs im Bereich: der Aufschlag, nicht das leisere Aufsetzen des Fingers
+        static int? Thump(float[] s, int lo, int hi, int ms)
+        {
+            lo = Math.Max(1, lo);
+            var n = (Math.Min(hi, s.Length) - lo) / ms;
+            if (n < 10) return null;
+            var e = new double[n];
+            for (var i = 0; i < n; i++)
+                // Differenz statt Rohsignal: unterdrückt Brummen und Trittschall
+                for (var j = lo + i * ms; j < lo + (i + 1) * ms; j++) { double d = s[j] - s[j - 1]; e[i] += d * d; }
+            var peak = e.Max();
+            return peak < 20 * e.Order().ElementAt(n / 4) ? null : lo + Array.FindIndex(e, x => x > peak * 0.4) * ms;
         }
     }
 
     /// <param name="TotalMs">Vom Aufschlag der Taste bis zum Ton, beides am Mikrofon</param>
-    /// <param name="HitToMidiMs">Vom Aufschlag am Mikrofon bis zum MIDI-Eingang; um die Mikrofonverzögerung zu klein</param>
-    /// <param name="MidiToToneMs">Vom MIDI-Eingang bis zum Ton am Mikrofon; um die Mikrofonverzögerung zu groß</param>
-    public sealed record KeyResult(string Driver, string DeviceName, double ShownMs, int Used, int Of, double TotalMs, double MinMs, double MaxMs, double HitToMidiMs, double MidiToToneMs, string Microphone);
+    /// <param name="Split">Ob die Mikrofonverzögerung bestimmt werden konnte und die Teilzeiten gelten</param>
+    /// <param name="KeyboardMs">Vom Aufschlag bis zum MIDI-Eingang im Programm</param>
+    /// <param name="OutputMs">Vom MIDI-Eingang bis zum hörbaren Ton</param>
+    /// <param name="WindowsMs">Alter der MIDI-Meldung bei Ankunft laut Zeitstempel von Windows</param>
+    public sealed record KeyResult(string Driver, string DeviceName, double ShownMs, int Used, int Of, double TotalMs, double MinMs, double MaxMs, bool Split, double KeyboardMs, double OutputMs, double MicrophoneMs, double WindowsMs, string Microphone, string Raw);
 
     /// Stelle, an der der Klick in den nächsten `length` Samples beginnt; null, wenn er sich nicht klar abhebt
     static int? Find(float[] samples, int from, float[] template, int length)

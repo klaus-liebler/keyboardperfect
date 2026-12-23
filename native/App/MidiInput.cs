@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace KeyboardPerfect;
@@ -31,6 +32,7 @@ public sealed unsafe partial class MidiInput : IDisposable
         public nint Handle;
         public GCHandle Self;
         public Header* Hdr;
+        public long Started;
         public volatile bool Closing;
     }
 
@@ -46,6 +48,8 @@ public sealed unsafe partial class MidiInput : IDisposable
 
     /// <summary>Namen aller Eingänge, benutzte Eingänge, Fehlertext</summary>
     public Action<string[], string[], string>? Changed;
+    /// <summary>Alter der letzten Meldung bei Ankunft, laut Zeitstempel von Windows</summary>
+    public double LagMs { get; private set; }
     public (string[] All, string[] Used, string Error) Current { get; private set; } = ([], [], "");
 
     public MidiInput(Action<int, int, int> message, Action<byte[]> sysex)
@@ -109,6 +113,7 @@ public sealed unsafe partial class MidiInput : IDisposable
         p.Hdr->Length = 1024;
         midiInPrepareHeader(h, p.Hdr, (uint)sizeof(Header));
         midiInAddBuffer(h, p.Hdr, (uint)sizeof(Header));
+        p.Started = Stopwatch.GetTimestamp();
         midiInStart(h);
         open[name] = p;
         return true;
@@ -132,6 +137,8 @@ public sealed unsafe partial class MidiInput : IDisposable
             if (GCHandle.FromIntPtr(instance).Target is not Port p || p.Closing) return;
             if (msg == MimData)
             {
+                // Der Zeitstempel zählt ab midiInStart in ms: Differenz = wie lange Windows die Meldung festhielt
+                p.Owner.LagMs = Stopwatch.GetElapsedTime(p.Started).TotalMilliseconds - (uint)p2;
                 var m = (int)p1;
                 if ((m & 0xff) < 0xf0) p.Owner.message(m & 0xff, m >> 8 & 0x7f, m >> 16 & 0x7f);
                 // Start, Weiter, Stopp melden; Taktuhr (F8) und Lebenszeichen (FE) würden nur fluten
